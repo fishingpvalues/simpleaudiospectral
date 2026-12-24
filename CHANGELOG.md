@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.0.13](https://github.com/fishingpvalues/simpleaudiospectral/compare/v0.0.12...v0.0.13) (2026-12-24)
+
+
+### Bug Fixes
+
+* **analysis:** give the heap back after an analysis ([ee0dc18](https://github.com/fishingpvalues/simpleaudiospectral/commit/ee0dc18cb0062cdb84116e16d885a3397280f8aa))
+* **web:** Back and links no longer leave the scan table over the file ([f56aec9](https://github.com/fishingpvalues/simpleaudiospectral/commit/f56aec9a3044a77d52d18c0300c27d3091d9fcc2))
+
 ## [0.0.12](https://github.com/fishingpvalues/simpleaudiospectral/compare/v0.0.11...v0.0.12) (2026-12-24)
 
 
