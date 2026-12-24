@@ -11,3 +11,13 @@ export const extOf = (n: string): string => n.slice(n.lastIndexOf(".") + 1).toUp
 export function exportFileName(path: string, view: { t0: number; t1: number }): string {
   return `${baseName(path)?.replace(/\.[^.]+$/, "")}.${view.t0.toFixed(1)}-${view.t1.toFixed(1)}s.png`
 }
+
+/** The path `step` places after `path` among the file names of its folder. */
+export function sibling(path: string | null, names: string[], step: number): string | null {
+  if (path == null) return null
+  const i = names.indexOf(baseName(path) ?? "")
+  const name = i < 0 ? undefined : names[i + step]
+  if (name == null) return null
+  const dir = parentDir(path)
+  return dir ? `${dir}/${name}` : name
+}

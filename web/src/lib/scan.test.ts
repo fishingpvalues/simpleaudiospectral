@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { ScanRow } from "./api"
-import { median, summarizeScan } from "./scan"
+import { median, scanTable, summarizeScan } from "./scan"
 
 const row = (name: string, o: Partial<ScanRow> = {}): ScanRow => ({ name, level: "ok", cutoffHz: null, ...o })
 
@@ -37,5 +37,24 @@ describe("summarizeScan", () => {
   it("flags nothing with two tracks or fewer", () => {
     const rows = [row("a"), row("b", { cutoffHz: 16000, level: "bad" })]
     expect(rows.map(summarizeScan(rows).outlier)).toEqual([false, false])
+  })
+})
+
+describe("scanTable", () => {
+  it("keeps the album order whatever finished first", () => {
+    const b = row("b")
+    expect(scanTable(["a", "b"], [b])).toEqual([
+      { name: "a", row: null },
+      { name: "b", row: b },
+    ])
+  })
+})
+
+describe("failed tracks", () => {
+  it("neither count nor stand out", () => {
+    const rows = [row("a", { cutoffHz: 16000 }), row("b", { cutoffHz: 16000 }), row("c", { cutoffHz: 16000 })]
+    const failed: ScanRow = { name: "x", error: "decode failed" }
+    const s = summarizeScan([...rows, failed])
+    expect([...rows, failed].map(s.outlier)).toEqual([false, false, false, false])
   })
 })

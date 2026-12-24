@@ -106,6 +106,25 @@ export interface ScanRow {
   error?: string
 }
 
+/** How far an album scan is, measured by the server: the tracks still to
+ * analyse, weighted by size, plus the running one's own progress. */
+export interface ScanProgress {
+  /** The track being analysed, its stage and its own fraction. */
+  name: string
+  stage: string
+  track: number
+  /** Overall fraction 0..1. */
+  done: number
+  elapsed: number
+  eta: number | null
+}
+
+/** What a view request (spectrogram, waveform) is doing right now. */
+export interface ViewProgress {
+  stage: string
+  done: number
+}
+
 export interface StftMeta {
   cols: number
   rows: number
@@ -136,8 +155,8 @@ const q = (o: Record<string, string | number>) =>
 /** Fired when the server wants the API key (401); the AuthGate shows the login. */
 export const UNAUTHORIZED = "sas:unauthorized"
 
-async function get(url: string, signal?: AbortSignal): Promise<Response> {
-  const r = await fetch(url, { signal })
+async function get(url: string, signal?: AbortSignal, headers?: Record<string, string>): Promise<Response> {
+  const r = await fetch(url, { signal, headers })
   if (r.status === 401) {
     window.dispatchEvent(new Event(UNAUTHORIZED))
     throw new Error("API key required")
@@ -300,8 +319,10 @@ export const api = {
     poll<Info>(`/api/info?${q({ path })}`, path, signal, onProgress),
   stats: (path: string, signal?: AbortSignal, onProgress?: (p: Progress) => void) =>
     poll<Stats>(`/api/stats?${q({ path })}`, path, signal, onProgress),
-  async stft(p: Record<string, string | number>, signal?: AbortSignal): Promise<Stft> {
-    const r = await get(`/api/stft?${q(p)}`, signal)
+  /** rid names the request for viewProgress(). It travels as a header, so the
+   * same view keeps the same URL and comes from the browser cache. */
+  async stft(p: Record<string, string | number>, rid: string, signal?: AbortSignal): Promise<Stft> {
+    const r = await get(`/api/stft?${q(p)}`, signal, { "X-View-Id": rid })
     if (!r.ok) throw new Error((await r.json()).error ?? r.statusText)
     const meta = JSON.parse(r.headers.get("X-Meta") ?? "{}") as StftMeta
     return { meta, data: new Uint8Array(await r.arrayBuffer()) }
@@ -321,9 +342,19 @@ export const api = {
     const meta = JSON.parse(r.headers.get("X-Meta") ?? "{}")
     return { ...meta, data: new Uint8Array(await r.arrayBuffer()) }
   },
-  /** Streams one row per track as the server finishes it. */
-  async scan(path: string, onTotal: (n: number) => void, onRow: (r: ScanRow) => void, signal?: AbortSignal) {
-    const r = await get(`/api/scan?${q({ path })}`, signal)
+  /** Progress of the view request sent with this rid; null when it is not running. */
+  async viewProgress(rid: string, signal?: AbortSignal): Promise<ViewProgress | null> {
+    const p = await json<Partial<ViewProgress>>(`/api/view-progress?${q({ rid })}`, signal)
+    return p.stage == null ? null : (p as ViewProgress)
+  },
+  /** Streams one row per track as the server finishes it, stored results
+   * first; onNames gets every track of the folder, in order, up front. */
+  async scan(
+    path: string,
+    on: { names: (n: string[]) => void; row: (r: ScanRow) => void; progress: (p: ScanProgress) => void },
+    signal?: AbortSignal,
+  ) {
+    const r = await get(`/api/scan?${q({ path, progress: 1 })}`, signal)
     if (!r.ok || !r.body) throw new Error(r.statusText)
     const reader = r.body.getReader(),
       dec = new TextDecoder()
@@ -338,8 +369,9 @@ export const api = {
         buf = buf.slice(i + 1)
         if (!line) continue
         const o = JSON.parse(line)
-        if ("total" in o) onTotal(o.total)
-        else onRow(o as ScanRow)
+        if ("names" in o) on.names(o.names)
+        else if ("progress" in o) on.progress(o.progress)
+        else on.row(o as ScanRow)
       }
     }
   },

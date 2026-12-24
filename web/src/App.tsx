@@ -22,6 +22,7 @@ import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts"
 import { usePlayback } from "@/hooks/usePlayback"
 import { usePngExport } from "@/hooks/usePngExport"
 import { useSettings } from "@/hooks/useSettings"
+import { useSiblings } from "@/hooks/useSiblings"
 import { useViewActions } from "@/hooks/useViewActions"
 import { useViewHistory } from "@/hooks/useViewHistory"
 import { cn } from "@/lib/utils"
@@ -31,7 +32,7 @@ export function App() {
   const { settings, setSettings, set } = useSettings()
   const { view, setView, back, reset: resetView } = useViewHistory({ t0: 0, t1: 1, f0: 0, f1: 22050 })
   const onLoaded = useCallback((i: Info) => resetView(fullView(i.duration, i.sampleRate)), [resetView])
-  const { info, error, analysing, progress } = useFileInfo(path, onLoaded)
+  const { info, error, analysing, progress, retry } = useFileInfo(path, onLoaded)
   const player = usePlayback(path)
   const { version, authOn, twofa, setTwofa } = useHealth()
   const announce = useAnnouncer(info, view)
@@ -39,6 +40,8 @@ export function App() {
   const { exportPng, registerExport } = usePngExport(path, view)
 
   const [scanDir, setScanDir] = useState<string | null>(null)
+  /** The scan the open file was picked from. */
+  const [lastScan, setLastScan] = useState<string | null>(null)
   const [viewSpec, setViewSpec] = useState<Spectrum | null>(null)
   const [cursor, setCursor] = useState<Cursor | null>(null)
   const [loading, setLoading] = useState(false)
@@ -55,12 +58,14 @@ export function App() {
     (p: string) => {
       setPath(p)
       setPlaying(false)
+      setLastScan(from => scanDir ?? (from === parentDir(p) ? from : null))
       setScanDir(null)
       setDir(parentDir(p)) // search hits and recents land in their folder
       pushRecent(p)
     },
-    [setPath, setPlaying, setDir],
+    [setPath, setPlaying, setDir, scanDir],
   )
+  const { previous, next } = useSiblings(path)
 
   const togglePlay = () => info && player.togglePlay(view)
   const toStart = () => player.seek(view.t0)
@@ -85,6 +90,8 @@ export function App() {
     chLeft: () => set("ch", "left"),
     chRight: () => set("ch", "right"),
     chSide: () => set("ch", "side"),
+    nextTrack: () => next != null && open(next),
+    previousTrack: () => previous != null && open(previous),
   })
 
   // SoX has no side channel; its export falls back to the mix.
@@ -120,6 +127,13 @@ export function App() {
           authOn={authOn}
           twofa={twofa}
           onTwofa={setTwofa}
+          onPrevious={previous != null ? () => open(previous) : undefined}
+          onNext={next != null ? () => open(next) : undefined}
+          onBackToScan={
+            scanDir == null && lastScan != null && path != null && parentDir(path) === lastScan
+              ? () => setScanDir(lastScan)
+              : undefined
+          }
           onToggleLibrary={() => setLeft(v => !v)}
           onToggleAnalysis={() => setRight(v => !v)}
         />
@@ -168,7 +182,7 @@ export function App() {
                   registerExport={registerExport}
                 />
               ) : (
-                <EmptyState analysing={analysing} error={error} name={name} progress={progress} />
+                <EmptyState analysing={analysing} error={error} name={name} progress={progress} onRetry={retry} />
               )}
             </ErrorBoundary>
           </div>

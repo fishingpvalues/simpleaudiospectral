@@ -49,6 +49,7 @@ export function useLibrary(dir: string) {
   useEffect(() => {
     if (query.trim().length < MIN_QUERY) {
       setHits(null)
+      setSearching(false)
       return
     }
     const ctl = new AbortController()
@@ -61,7 +62,9 @@ export function useLibrary(dir: string) {
           setIndexed(i => ({ entries: i?.entries ?? 0, ready: r.ready }))
         })
         .catch(() => {})
-        .finally(() => setSearching(false))
+        .finally(() => {
+          if (!ctl.signal.aborted) setSearching(false)
+        })
     }, DEBOUNCE_MS)
     return () => {
       clearTimeout(t)

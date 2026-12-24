@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import type { Info } from "@/lib/api"
+import type { Info, ViewProgress } from "@/lib/api"
 import { overlayColor } from "@/lib/colormaps"
 import { activeRefs } from "@/lib/references"
 import { fmtHz, fmtTime, type View } from "@/lib/scale"
 import type { Settings } from "@/lib/settings"
 import { clampView } from "@/lib/view"
+import { ProgressBar } from "@/components/ui/progress"
 import { useElementSize } from "@/hooks/useElementSize"
 import { useLatest } from "@/hooks/useLatest"
 import type { SetView } from "@/hooks/useViewHistory"
@@ -83,7 +84,12 @@ export function Viewer({
   const apply = useCallback((fn: (v: View) => View) => setView(v => clamp(fn(v))), [setView, clamp])
 
   // ------------------------------------------------------------- fetching
-  const { stftRef, derivedRef } = useStft({
+  const {
+    stftRef,
+    derivedRef,
+    progress: viewProgress,
+    error: viewError,
+  } = useStft({
     path: info.path,
     settings,
     view,
@@ -240,7 +246,7 @@ export function Viewer({
         {...on.ruler}
       />
       <div className="flex items-center justify-center border-l bg-neutral-950 font-mono text-[10px] text-muted-foreground">
-        {fmtTime(view.t1 - view.t0, 0.001)}
+        {fmtTime(view.t1 - view.t0, view.t1 - view.t0 < 600 ? 0.001 : 1)}
       </div>
 
       <div className="relative border-b border-white/10">
@@ -273,6 +279,13 @@ export function Viewer({
           {...on.spec}
           onContextMenu={e => e.preventDefault()}
         />
+        {viewError ? (
+          <p role="alert" className="absolute inset-x-0 top-3 text-center text-sm text-destructive">
+            {viewError}
+          </p>
+        ) : (
+          viewProgress && <ViewProgressPill {...viewProgress} />
+        )}
       </div>
       <canvas
         ref={cAxis}
@@ -291,6 +304,19 @@ export function Viewer({
         {...on.overview}
       />
       <div className="border-t border-l bg-neutral-950" />
+    </div>
+  )
+}
+
+/** Over the spectrogram while a slow view is computed. */
+function ViewProgressPill({ stage, done }: ViewProgress) {
+  return (
+    <div className="pointer-events-none absolute top-3 left-1/2 w-56 -translate-x-1/2 rounded-md border bg-background/90 px-3 py-2 text-xs">
+      <div className="mb-1.5 flex justify-between">
+        <span>{stage}</span>
+        <span className="tabular-nums">{Math.floor(done * 100)}%</span>
+      </div>
+      <ProgressBar value={done} label="Loading the view" text={stage} />
     </div>
   )
 }

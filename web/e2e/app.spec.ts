@@ -102,6 +102,58 @@ test("album scan lists every track with its verdict", async ({ page }) => {
   await expect(main).toContainText("3 / 3 tracks")
   await expect(main).toContainText("MP3 128k")
   await expect(main).toContainText("lossless")
+  // Picking a track leads back to the finished table.
+  await main.getByText("02 transcode.flac").click()
+  await expect(page.getByRole("banner")).toContainText("02 transcode.flac")
+  await page.getByRole("button", { name: "Back to scan" }).click()
+  await expect(main).toContainText("3 / 3 tracks")
+})
+
+test("a scan names every track and shows the server's progress", async ({ page }) => {
+  const snap = { name: "a.flac", stage: "Loudness", track: 0.5, done: 0.25, elapsed: 2, eta: 6 }
+  await page.route("**/api/scan?**", r =>
+    r.fulfill({
+      contentType: "application/x-ndjson",
+      body: [{ total: 2, names: ["a.flac", "b.flac"] }, { progress: snap }].map(x => JSON.stringify(x) + "\n").join(""),
+    }),
+  )
+  // Hold the stream's end back, so the scan stays in the state under test.
+  await page.addInitScript(() => {
+    const read = ReadableStreamDefaultReader.prototype.read
+    ReadableStreamDefaultReader.prototype.read = function () {
+      return read.call(this).then(r => (r.done ? new Promise(() => {}) : r)) as never
+    }
+  })
+  await page.goto("/#dir=Artist%2FAlbum")
+  await page.getByRole("button", { name: /Scan/ }).first().click()
+  await expect(page.getByRole("progressbar", { name: "Album scan" })).toHaveAttribute("aria-valuenow", "25")
+  await expect(page.getByRole("main")).toContainText("analysing 50%")
+  await expect(page.getByRole("main")).toContainText("waiting")
+})
+
+test("next, previous and the Back button move between tracks", async ({ page }) => {
+  const banner = page.getByRole("banner")
+  await open(page, "01 real.flac")
+  await expect(page.getByRole("button", { name: "Previous track" })).toBeDisabled()
+  await page.getByRole("button", { name: "Next track" }).click()
+  await expect(banner).toContainText("02 transcode.flac")
+  await page.keyboard.press("n")
+  await expect(banner).toContainText("03 wavpack.wv")
+  await expect(page.getByRole("button", { name: "Next track" })).toBeDisabled()
+  await page.goBack()
+  await expect(banner).toContainText("02 transcode.flac")
+  await page.keyboard.press("p")
+  await expect(banner).toContainText("01 real.flac")
+})
+
+test("a file that cannot be analysed says so and offers another try", async ({ page }) => {
+  await page.route("**/api/info?**", r => r.fulfill({ status: 500, json: { error: "analysis failed: broken" } }))
+  await page.goto("/#dir=Artist%2FAlbum&file=Artist%2FAlbum%2F01%20real.flac")
+  await expect(page.getByRole("alert")).toContainText("analysis failed: broken")
+  await page.unroute("**/api/info?**")
+  await page.getByRole("button", { name: "Try again" }).click()
+  await expect(page.getByRole("complementary", { name: "Analysis" })).toContainText("No lowpass.")
+  consoleErrors.set(page, []) // the 500 above is logged by the browser
 })
 
 test("playback plays FLAC directly and WavPack through the transcode", async ({ page }) => {

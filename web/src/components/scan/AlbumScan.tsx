@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from "react"
-import { Loader2, X } from "lucide-react"
-import { api, type ScanRow } from "@/lib/api"
+import { X } from "lucide-react"
+import { api, type ScanProgress, type ScanRow } from "@/lib/api"
+import { clock } from "@/lib/clock"
 import type { Term as TermKey } from "@/lib/glossary"
-import { summarizeScan } from "@/lib/scan"
+import { scanTable, summarizeScan } from "@/lib/scan"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { ProgressBar } from "@/components/ui/progress"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Term } from "@/components/ui/tooltip"
-import { ScanTableRow } from "./ScanTableRow"
+import { PendingRow, ScanTableRow } from "./ScanTableRow"
 
 const COLUMNS: [string, TermKey | null][] = [
   ["", null],
@@ -33,18 +35,20 @@ interface AlbumScanProps {
  * as the server finishes them. */
 export function AlbumScan({ dir, onOpen, onClose }: AlbumScanProps) {
   const [rows, setRows] = useState<ScanRow[]>([])
-  const [total, setTotal] = useState<number | null>(null)
+  const [names, setNames] = useState<string[] | null>(null)
+  const [progress, setProgress] = useState<ScanProgress | null>(null)
   const [done, setDone] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     const ctl = new AbortController()
     setRows([])
-    setTotal(null)
+    setNames(null)
+    setProgress(null)
     setDone(false)
     setError(null)
     api
-      .scan(dir, setTotal, r => setRows(rs => [...rs, r]), ctl.signal)
+      .scan(dir, { names: setNames, progress: setProgress, row: r => setRows(rs => [...rs, r]) }, ctl.signal)
       .then(() => setDone(true))
       .catch(e => {
         if (e.name !== "AbortError") setError(String(e.message ?? e))
@@ -53,6 +57,8 @@ export function AlbumScan({ dir, onOpen, onClose }: AlbumScanProps) {
   }, [dir])
 
   const summary = useMemo(() => summarizeScan(rows), [rows])
+  const table = useMemo(() => scanTable(names ?? [], rows), [names, rows])
+  const running = !done && !error
 
   const base = dir ? `${dir}/` : ""
   return (
@@ -61,7 +67,7 @@ export function AlbumScan({ dir, onOpen, onClose }: AlbumScanProps) {
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold">Album scan - {dir || "library"}</h2>
           <p className="text-xs text-muted-foreground">
-            {total == null ? "starting..." : `${rows.length} / ${total} tracks`}
+            {names == null ? "starting..." : `${rows.length} / ${names.length} tracks`}
             {summary.dr != null && ` - album DR${summary.dr}`}
           </p>
         </div>
@@ -69,13 +75,30 @@ export function AlbumScan({ dir, onOpen, onClose }: AlbumScanProps) {
           <Badge variant="success">{summary.counts.ok} lossless</Badge>
           <Badge variant="warning">{summary.counts.warn} check</Badge>
           <Badge variant="destructive">{summary.counts.bad} suspect</Badge>
-          {!done && !error && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
         </div>
         <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close scan">
           <X />
         </Button>
       </div>
-      {error && <p className="px-4 py-3 text-sm text-destructive">{error}</p>}
+      {running && progress && (
+        <div className="space-y-1.5 border-b px-4 py-2.5 text-xs text-muted-foreground">
+          <div className="flex justify-between gap-4">
+            <span className="truncate">
+              {progress.name} - {progress.stage}
+            </span>
+            <span className="whitespace-nowrap tabular-nums">
+              {progress.eta != null && `about ${clock(progress.eta)} left - `}
+              <span className="text-foreground">{Math.floor(progress.done * 100)}%</span>
+            </span>
+          </div>
+          <ProgressBar value={progress.done} label="Album scan" text={progress.name} />
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="px-4 py-3 text-sm text-destructive">
+          {error}
+        </p>
+      )}
       <ScrollArea className="min-h-0 flex-1">
         <table className="w-full text-sm">
           <caption className="sr-only">
@@ -91,9 +114,18 @@ export function AlbumScan({ dir, onOpen, onClose }: AlbumScanProps) {
             </tr>
           </thead>
           <tbody>
-            {rows.map(r => (
-              <ScanTableRow key={r.name} r={r} odd={summary.outlier(r)} onOpen={() => onOpen(base + r.name)} />
-            ))}
+            {table.map(({ name, row }) =>
+              row ? (
+                <ScanTableRow key={name} r={row} odd={summary.outlier(row)} onOpen={() => onOpen(base + name)} />
+              ) : (
+                <PendingRow
+                  key={name}
+                  name={name}
+                  columns={COLUMNS.length}
+                  track={running && progress?.name === name ? progress.track : null}
+                />
+              ),
+            )}
           </tbody>
         </table>
         {done && rows.length === 0 && (

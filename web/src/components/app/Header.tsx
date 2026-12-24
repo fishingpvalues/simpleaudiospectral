@@ -1,4 +1,4 @@
-import { AudioWaveform, LogOut, PanelLeft, PanelRight } from "lucide-react"
+import { AudioWaveform, ChevronLeft, ChevronRight, ListChecks, LogOut, PanelLeft, PanelRight } from "lucide-react"
 import { api, type Info } from "@/lib/api"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -13,6 +13,11 @@ interface HeaderProps {
   authOn: boolean
   twofa: boolean
   onTwofa: (on: boolean) => void
+  /** Undefined at the first and last track of the folder. */
+  onPrevious?: () => void
+  onNext?: () => void
+  /** Set while the open file was picked from an album scan. */
+  onBackToScan?: () => void
   onToggleLibrary: () => void
   onToggleAnalysis: () => void
 }
@@ -24,6 +29,9 @@ export function Header({
   authOn,
   twofa,
   onTwofa,
+  onPrevious,
+  onNext,
+  onBackToScan,
   onToggleLibrary,
   onToggleAnalysis,
 }: HeaderProps) {
@@ -40,6 +48,32 @@ export function Header({
         {version && <span className="font-mono text-[11px] font-normal text-muted-foreground">{version}</span>}
       </div>
       <Separator orientation="vertical" className="!h-6" />
+      {onBackToScan && (
+        <Button variant="outline" size="sm" onClick={onBackToScan}>
+          <ListChecks />
+          Back to scan
+        </Button>
+      )}
+      {name && (
+        <div className="flex">
+          <Tip label="Previous track in the folder (P)">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Previous track"
+              onClick={onPrevious}
+              disabled={!onPrevious}
+            >
+              <ChevronLeft />
+            </Button>
+          </Tip>
+          <Tip label="Next track in the folder (N)">
+            <Button variant="ghost" size="icon-sm" aria-label="Next track" onClick={onNext} disabled={!onNext}>
+              <ChevronRight />
+            </Button>
+          </Tip>
+        </div>
+      )}
       <div className="min-w-0 flex-1 truncate text-sm">
         {name ? (
           <span className="font-medium">{name}</span>
