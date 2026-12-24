@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.11](https://github.com/fishingpvalues/simpleaudiospectral/compare/v0.0.10...v0.0.11) (2026-12-24)
+
+
+### Bug Fixes
+
+* **docker:** rebuild the runtime image on current Debian packages ([101602a](https://github.com/fishingpvalues/simpleaudiospectral/commit/101602ac23e3fa881be9a530b67d29cfe757c50b))
+
 ## [0.0.10](https://github.com/fishingpvalues/simpleaudiospectral/compare/v0.0.9...v0.0.10) (2026-11-12)
 
 
