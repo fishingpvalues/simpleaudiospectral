@@ -16,7 +16,7 @@ RUN npm run build
 
 FROM ghcr.io/astral-sh/uv:0.12 AS uv
 
-FROM python:3.14-slim-trixie
+FROM python:3.14-slim-trixie AS runtime
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="simpleaudiospectral" \
       org.opencontainers.image.description="Spectral analysis for verifying lossless audio" \

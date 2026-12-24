@@ -54,6 +54,9 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
+          # A cached apt layer would ship old Debian packages in a new release.
+          pull: true
+          no-cache-filters: runtime
           push: true
           provenance: mode=max
           sbom: true
