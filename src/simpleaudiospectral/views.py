@@ -27,7 +27,7 @@ def window(name: str, n: int) -> np.ndarray:
     return w.astype(np.float32)
 
 
-def stft_view(x, sr, t0, t1, cols, rows, f0, f1, fft, win, scale) -> tuple[bytes, dict]:
+def stft_view(x, sr, t0, t1, cols, rows, f0, f1, fft, win, scale, progress=None) -> tuple[bytes, dict]:
     """Spectrogram of the viewport as a uint8 dB matrix (rows x cols, top row = f1).
 
     Each column is the mean power of every FFT frame (hop fft/2) centred in
@@ -46,7 +46,15 @@ def stft_view(x, sr, t0, t1, cols, rows, f0, f1, fft, win, scale) -> tuple[bytes
     end_b = int(min(nb, np.ceil(f1 / bin_hz) + 1))
     starts_b = np.minimum(starts_b, end_b - 1)
     pooled = dsp.stft_columns(
-        x, sr, t0, t1, cols, fft, w, reduce=lambda p: np.maximum.reduceat(p[:, :end_b], starts_b, axis=1)
+        x,
+        sr,
+        t0,
+        t1,
+        cols,
+        fft,
+        w,
+        reduce=lambda p: np.maximum.reduceat(p[:, :end_b], starts_b, axis=1),
+        progress=progress,
     )
     db = 10 * np.log10(pooled / norm + 1e-30)
     q = np.clip((db - DB_FLOOR) * (255.0 / -DB_FLOOR), 0, 255).astype(np.uint8)

@@ -7,9 +7,9 @@ sampled, capped or approximated. Consumers share one sequential read of a
 file (analysis.passes), so a whole analysis costs two reads of the decoded
 audio regardless of how many measurements it makes.
 
-Where a result needs every value at once (the percentile of each frequency
-bin over all frames), the values are spilled to a float64 file on disk and
-read back per bin.
+A percentile per frequency bin over all frames needs only the values above
+its rank, so the rest is dropped as the file goes by (quantiles.py); what still
+exceeds the RAM budget goes to a float64 file on disk and is read back per bin.
 
 tests/test_exact.py runs each consumer against a literal whole-array
 reference with a deliberately awkward chunk size.
@@ -32,8 +32,9 @@ from .direct import (
     spectrum_percentiles,
 )
 from .frames import FrameRMS, Frames, loud_mask
+from .quantiles import RowPercentiles
 from .runs import LevelRuns, RunCounter
-from .spectrum import BandRatioStd, SpectrumPercentiles, WelchMean
+from .spectrum import BandRatioStd, SpectrumPercentiles, StereoPercentiles, WelchMean
 from .stereo import Goniometer, goniometer
 from .stft import stft_columns
 from .summary import Summary, summarize
@@ -47,8 +48,10 @@ __all__ = [
     "Goniometer",
     "IsolatedClicks",
     "LevelRuns",
+    "RowPercentiles",
     "RunCounter",
     "SpectrumPercentiles",
+    "StereoPercentiles",
     "Summary",
     "WelchMean",
     "band_ratio_std",

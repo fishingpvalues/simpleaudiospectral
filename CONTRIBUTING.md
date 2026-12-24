@@ -45,6 +45,9 @@ make e2e            # Playwright against the built UI and a generated library
 | `analysis/levels.py` | DR, clipping, stereo, noise floor. |
 | `analysis/external.py` | Loudness (ffmpeg ebur128) and bit usage. |
 | `analysis/passes.py` | The file analysis: three sequential passes over the PCM. |
+| `janitor.py` | Limits and cleanup of the cache directories; `REVISION` of the stored analyses, to be raised when a measurement changes. |
+| `analysis/slots.py` | How many analyses run at once, and which goes next. |
+| `server/work.py` | Progress of running view requests; stops one whose client has gone. |
 | `analysis/jobs.py` | Background runs, caching, persistence, progress, scan rows. |
 | `analysis/direct.py` | The same analysis on in-memory arrays, for tests. |
 | `views.py` | Spectrogram tiles, waveform peaks, goniometer for the viewer. |

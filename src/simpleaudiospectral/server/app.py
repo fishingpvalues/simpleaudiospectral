@@ -5,7 +5,7 @@ import sys
 import threading
 from http.server import ThreadingHTTPServer
 
-from .. import config
+from .. import config, janitor
 from ..library import INDEX
 from .handler import Handler
 
@@ -51,6 +51,7 @@ def main() -> None:
     startup_guard()
     os.makedirs(config.CACHE, exist_ok=True)
     INDEX.start()
+    janitor.start()
     # All interfaces inside the container only; compose publishes it on loopback.
     srv = Server(("0.0.0.0", config.PORT))  # noqa: S104
     print(f"simpleaudiospectral on :{config.PORT}, library {config.ROOT}, ui {config.WEB}", flush=True)

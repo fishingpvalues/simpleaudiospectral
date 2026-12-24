@@ -289,9 +289,13 @@ Checklist for a public instance:
 | `LIBRARY_ROOT` | `/library` | Root of the browsable library. |
 | `PORT` | `4748` | Listening port inside the container. |
 | `CACHE_DIR` | `/cache` | SoX PNG cache. A tmpfs is sufficient. |
+| `IMAGE_CACHE_MB` | `64` | Size limit of that cache; the least recently used images go first. |
 | `PCM_DIR` | `/pcm` | Disk cache of decoded audio, memory-mapped. Mount a volume here. |
 | `PCM_DISK_GB` | `20` | Size limit of that cache; the least recently used files go first. |
-| `MAX_JOBS` | `3` | Concurrent decode and analysis jobs. |
+| `PCM_MAX_AGE_HOURS` | `24` | Decoded audio not used for this long is deleted even below the limit. `0` keeps it. |
+| `RESULTS_MB` | `1024` | Size limit of the stored analyses, also in `PCM_DIR`; least recently used first out. |
+| `MAX_ANALYSES` | `2` | Files analysed at once. More wait, the one opened last first, album scans behind. |
+| `MAX_JOBS` | `3` | Worker threads and views (spectrogram, waveform) computed at once. |
 | `INDEX_INTERVAL` | `900` | Seconds between rebuilds of the search index. |
 | `ACCESS_LOG` | unset | Set to any value to log requests. |
 | `API_KEY` | unset | Require this key on every API request (16+ characters). Unset means no authentication. |
@@ -306,6 +310,11 @@ Every file is decoded once to 32-bit float PCM on disk and memory-mapped, so
 memory does not grow with the length of a file; a three-hour DJ set was
 measured at 73 MiB of heap in a 1.5 GB container. Without a volume on `/pcm`
 the cache falls back to `/cache`, which is usually a tmpfs and therefore RAM.
+
+Room for a file is made before it is decoded, a file in use is never deleted,
+and leftovers of a killed process are removed. Analyses are stored apart from
+the audio and stay valid across releases until a measurement changes, so an
+upgrade does not analyse the library again.
 
 ## Accuracy
 
@@ -330,8 +339,8 @@ sample. Nothing is sampled, capped or estimated.
   written to disk in large sequential blocks and sorted there, which is why
   the first analysis of a two-hour set takes about a minute rather than
   seconds. The progress bar follows the real position of every step. The
-  result is stored next to the decoded audio, so each file is analysed once
-  per version, and reopening it is instant even after the decoded audio was
+  result is stored next to the decoded audio, so each file is analysed once,
+  and reopening it is instant even after the decoded audio was
   evicted from the cache.
 
 ## How the verdict is reached
@@ -546,9 +555,10 @@ be scripted. Every `path` parameter is relative to `LIBRARY_ROOT`.
 | `GET /api/stats?path=[&wait=]` | Loudness, true peak, DR, clipping, bit usage, stereo and per-channel data |
 | `GET /api/analysis?path=[&wait=]` | Both in one document: `meta`, `analysis` and `stats` |
 | `GET /api/progress?path=` | How far the analysis is, as JSON, or as Server-Sent Events with `Accept: text/event-stream` |
-| `GET /api/scan?path=` | One NDJSON line per track in a folder, streamed as each finishes |
+| `GET /api/scan?path=` | One NDJSON line per track in a folder, streamed as each finishes; `progress=1` adds the track names and progress lines, stored results first |
 | `GET /api/stft?path=&t0=&t1=&f0=&f1=&cols=&rows=&fft=&win=&scale=&ch=` | A uint8 dB matrix for a viewport, with metadata in `X-Meta` |
 | `GET /api/wave?path=&t0=&t1=&cols=&ch=` | Min and max peaks per column as float32 |
+| `GET /api/view-progress?rid=` | Stage and fraction done of a running `stft`, `wave` or `gonio` request sent with the header `X-View-Id: <rid>`; `{}` when there is none |
 | `GET /api/gonio?path=&t0=&t1=&size=` | Goniometer density |
 | `GET /api/audio?path=[&format=flac]` | The file with Range support, or a FLAC transcode |
 | `GET /api/spectrogram?path=&start=&dur=&ch=` | SoX spectral PNG |

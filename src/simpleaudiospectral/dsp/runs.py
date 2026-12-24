@@ -2,6 +2,8 @@
 
 import numpy as np
 
+from . import core
+
 
 class RunCounter:
     """Runs of >= 3 consecutive True samples, exact across chunk boundaries.
@@ -15,39 +17,38 @@ class RunCounter:
         self.times = []
 
     def feed_mask(self, hot, offset):
-        d = np.diff(np.concatenate([[0], hot.astype(np.int8), [0]]))
-        st, en = np.flatnonzero(d == 1), np.flatnonzero(d == -1)
-        if self.carry:
-            if len(st) and st[0] == 0:
-                if en[0] < len(hot):
-                    self._close(self.carry + en[0], self.start)
-                    self.carry = 0
-                    st, en = st[1:], en[1:]
-                else:
-                    self.carry += len(hot)
-                    return
-            else:
-                self._close(self.carry, self.start)
-                self.carry = 0
-        for s0, e0 in zip(st, en, strict=True):
-            if e0 == len(hot):
-                self.carry, self.start = int(e0 - s0), offset + int(s0)
-            else:
-                self._close(int(e0 - s0), offset + int(s0))
+        at = np.flatnonzero(hot)  # almost always empty or tiny
+        if not len(at):
+            self._close_open_run()
+            return
+        cut = np.flatnonzero(np.diff(at) > 1)
+        st, en = at[np.r_[0, cut + 1]], at[np.r_[cut, len(at) - 1]] + 1
+        if self.carry and st[0] == 0:
+            if en[0] == len(hot):  # the open run covers the whole chunk
+                self.carry += len(hot)
+                return
+            self.carry += int(en[0])
+            st, en = st[1:], en[1:]
+        self._close_open_run()
+        if len(en) and en[-1] == len(hot):
+            self.carry, self.start = int(en[-1] - st[-1]), offset + int(st[-1])
+            st, en = st[:-1], en[:-1]
+        long = en - st >= 3
+        self.count += int(long.sum())
+        self.times.extend(((offset + st[long]) / self.sr).tolist())
 
-    def _close(self, length, start):
-        if length >= 3:
+    def _close_open_run(self):
+        if self.carry >= 3:
             self.count += 1
-            self.times.append(start / self.sr)
+            self.times.append(self.start / self.sr)
+        self.carry = 0
 
     def finish(self):
-        if self.carry:
-            self._close(self.carry, self.start)
-            self.carry = 0
+        self._close_open_run()
         return self.count, self.times
 
 
-class LevelRuns:
+class LevelRuns(core.Consumer):
     """Runs of >= 3 consecutive samples with |x| >= level, or == level."""
 
     def __init__(self, sr, level, exact_equal=False):
@@ -55,9 +56,12 @@ class LevelRuns:
         self.level = np.float32(level)
         self.eq = exact_equal
 
-    def feed(self, seg, offset):
-        a = np.abs(np.asarray(seg, dtype=np.float32))
-        self.rc.feed_mask(a == self.level if self.eq else a >= self.level, offset)
+    def tasks(self, seg, offset=0):
+        def work():
+            a = np.abs(np.asarray(seg, dtype=np.float32))
+            self.rc.feed_mask(a == self.level if self.eq else a >= self.level, offset)
+
+        return [work]
 
     def finish(self):
         return self.rc.finish()

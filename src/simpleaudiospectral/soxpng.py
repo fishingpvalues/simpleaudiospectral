@@ -1,12 +1,13 @@
 """The SoX spectrogram image, rendered once per file and setting and cached."""
 
+import contextlib
 import hashlib
 import json
 import os
 import subprocess
 import threading
 
-from . import config, tools
+from . import config, janitor, tools
 from .formats import SOX_NATIVE
 
 SOX_WINDOWS = frozenset({"Kaiser", "Hann", "Hamming", "Bartlett", "Rectangular", "Dolph"})
@@ -48,7 +49,9 @@ def render(path: str, q: dict) -> str:
     ).hexdigest()
     out = os.path.join(config.CACHE, key + ".png")
     if os.path.exists(out):
+        os.utime(out)  # last use
         return out
+    janitor.trim(config.CACHE, config.IMAGE_BUDGET, lambda n: n.endswith(".png"))
     zoom = "" if o["start"] is None else f"  zoom {o['start']}s +{o['dur'] or 2}s"
     spec = ["spectrogram", "-x", str(o["x"]), "-y", "513" if o["ch"] == "all" else "1025", "-z", str(o["z"])]
     spec += [
@@ -77,6 +80,8 @@ def render(path: str, q: dict) -> str:
         tools.stdout(dec).close()
         dec.wait(timeout=10)
     if p.returncode != 0 or not os.path.exists(tmp):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
         raise RuntimeError(p.stderr.decode(errors="replace")[-400:])
     os.replace(tmp, out)
     return out

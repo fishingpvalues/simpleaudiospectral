@@ -37,9 +37,11 @@ export function StatTile({ label, value, unit, className, t }: StatTileProps) {
       <div className="text-[11px] text-muted-foreground">
         <Term term={t}>{label}</Term>
       </div>
-      <div className={cn("font-mono text-lg leading-tight font-semibold", className)}>
+      <div
+        className={cn("flex flex-wrap items-baseline gap-x-1 font-mono text-lg leading-tight font-semibold", className)}
+      >
         {value}
-        {unit && <span className="ml-1 text-xs font-normal text-muted-foreground">{unit}</span>}
+        {unit && <span className="text-xs font-normal text-muted-foreground">{unit}</span>}
       </div>
     </div>
   )

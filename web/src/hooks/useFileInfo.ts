@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { api, type Info, type Progress } from "@/lib/api"
 import { useLatest } from "./useLatest"
 
@@ -9,10 +9,16 @@ export function useFileInfo(path: string | null, onLoaded: (info: Info) => void)
   const [error, setError] = useState<string | null>(null)
   const [analysing, setAnalysing] = useState(false)
   const [progress, setProgress] = useState<Progress | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const onLoadedRef = useLatest(onLoaded)
 
   useEffect(() => {
-    if (!path) return
+    if (!path) {
+      setInfo(null)
+      setError(null)
+      setAnalysing(false)
+      return
+    }
     const ctl = new AbortController()
     setAnalysing(true)
     setError(null)
@@ -27,9 +33,13 @@ export function useFileInfo(path: string | null, onLoaded: (info: Info) => void)
       .catch(e => {
         if (e.name !== "AbortError") setError(String(e.message ?? e))
       })
-      .finally(() => setAnalysing(false))
+      .finally(() => {
+        // An aborted request belongs to the previous file; the next one is analysing.
+        if (!ctl.signal.aborted) setAnalysing(false)
+      })
     return () => ctl.abort()
-  }, [path, onLoadedRef])
+  }, [path, attempt, onLoadedRef])
 
-  return { info, error, analysing, progress }
+  const retry = useCallback(() => setAttempt(n => n + 1), [])
+  return { info, error, analysing, progress, retry }
 }

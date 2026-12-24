@@ -57,6 +57,7 @@ def reload() -> None:
     """(Re)read every setting from the environment."""
     global ROOT, CACHE, PORT, WEB, PCM_DIR, PCM_DISK_BUDGET, INDEX_INTERVAL
     global API_KEY, TRUSTED_PROXIES, MAX_CONNECTIONS, ACCESS_LOG, VERSION, JOBS
+    global MAX_ANALYSES, PCM_MAX_AGE, RESULTS_BUDGET, IMAGE_BUDGET
     global TOTP_FILE, LOCKOUT_FAILS, LOCKOUT_WINDOW, CODE_LOCKOUT_FAILS, CODE_LOCKOUT_WINDOW
 
     ROOT = os.path.realpath(os.environ.get("LIBRARY_ROOT", "/library"))
@@ -68,6 +69,12 @@ def reload() -> None:
     # 1.5 GB container. Page cache of a memmap is reclaimable.
     PCM_DIR = os.environ.get("PCM_DIR", "/pcm")
     PCM_DISK_BUDGET = int(float(os.environ.get("PCM_DISK_GB", "20")) * 1024**3)
+    # Decoded audio nobody opened for this long is deleted even below the limit:
+    # decoding a track again takes a second, the gigabytes are worth more.
+    PCM_MAX_AGE = float(os.environ.get("PCM_MAX_AGE_HOURS", "24")) * 3600
+    # Stored analyses (tens of KB each) and SoX images, least recently used first out.
+    RESULTS_BUDGET = int(float(os.environ.get("RESULTS_MB", "1024")) * 1024**2)
+    IMAGE_BUDGET = int(float(os.environ.get("IMAGE_CACHE_MB", "64")) * 1024**2)
     INDEX_INTERVAL = int(os.environ.get("INDEX_INTERVAL", "900"))
     # Empty: no authentication (loopback, a VPN or an authenticating proxy in front).
     API_KEY = _secret("API_KEY")
@@ -85,6 +92,10 @@ def reload() -> None:
     ACCESS_LOG = bool(os.environ.get("ACCESS_LOG"))
     VERSION = _version()
     JOBS = threading.BoundedSemaphore(int(os.environ.get("MAX_JOBS", "3")))
+    # One analysis keeps the worker pool, ffmpeg and SoX busy by itself. The
+    # second slot is there so that a track opened during an album scan or a
+    # three-hour set does not wait for it.
+    MAX_ANALYSES = max(1, int(os.environ.get("MAX_ANALYSES", "2")))
 
 
 ROOT: str
@@ -93,6 +104,10 @@ PORT: int
 WEB: str
 PCM_DIR: str
 PCM_DISK_BUDGET: int
+PCM_MAX_AGE: float
+RESULTS_BUDGET: int
+IMAGE_BUDGET: int
+MAX_ANALYSES: int
 INDEX_INTERVAL: int
 API_KEY: str
 TRUSTED_PROXIES: list[ipaddress.IPv4Network | ipaddress.IPv6Network]

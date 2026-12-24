@@ -40,6 +40,6 @@ describe("SHORTCUT_HELP", () => {
   })
 
   it("maps every action to at least one key", () => {
-    expect(new Set(KEYMAP.values()).size).toBe(19)
+    expect(new Set(KEYMAP.values()).size).toBe(21)
   })
 })

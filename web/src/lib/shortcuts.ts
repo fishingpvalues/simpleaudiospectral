@@ -18,6 +18,8 @@ export type ShortcutAction =
   | "chLeft"
   | "chRight"
   | "chSide"
+  | "nextTrack"
+  | "previousTrack"
 
 /** Global single-key shortcuts, by KeyboardEvent.key. */
 export const KEYMAP: ReadonlyMap<string, ShortcutAction> = new Map([
@@ -44,6 +46,8 @@ export const KEYMAP: ReadonlyMap<string, ShortcutAction> = new Map([
   ["2", "chLeft"],
   ["3", "chRight"],
   ["4", "chSide"],
+  ["n", "nextTrack"],
+  ["p", "previousTrack"],
 ])
 
 /** Typing in these must not trigger shortcuts. */
@@ -58,6 +62,7 @@ export function shortcutFor(e: { key: string; metaKey: boolean; ctrlKey: boolean
 /** Rows of the "?" popover. Includes the pointer gestures of the viewer. */
 export const SHORTCUT_HELP: [string, string][] = [
   ["Space", "play / pause"],
+  ["N / P", "next / previous track"],
   ["drag", "box zoom (time + freq)"],
   ["shift+drag", "pan"],
   ["wheel", "zoom time"],

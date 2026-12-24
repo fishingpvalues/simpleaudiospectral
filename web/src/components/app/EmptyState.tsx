@@ -1,18 +1,22 @@
 import { AudioWaveform, Loader2 } from "lucide-react"
 import type { Progress } from "@/lib/api"
 import { clock } from "@/lib/clock"
+import { Button } from "@/components/ui/button"
+import { ProgressBar } from "@/components/ui/progress"
 
 interface EmptyStateProps {
   analysing: boolean
   error: string | null
   name?: string
   progress: Progress | null
+  onRetry: () => void
 }
 
 /** The main area before a file is shown: prompt, analysis progress or error. */
-export function EmptyState({ analysing, error, name, progress }: EmptyStateProps) {
+export function EmptyState({ analysing, error, name, progress, onRetry }: EmptyStateProps) {
   const pct = Math.floor((progress?.done ?? 0) * 100)
-  const side = progress?.stages?.filter(s => ["loudness", "bits", "soxbits"].includes(s.key) && s.done < 1) ?? []
+  const side =
+    progress?.stages?.filter(s => ["loudness", "bits", "soxbits"].includes(s.key) && s.done < 1 && s.done > 0) ?? []
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-muted-foreground">
       {analysing ? (
@@ -28,20 +32,11 @@ export function EmptyState({ analysing, error, name, progress }: EmptyStateProps
               </span>
               <span className="text-foreground tabular-nums">{pct}%</span>
             </div>
-            <div
-              className="h-1.5 overflow-hidden rounded-full bg-muted"
-              role="progressbar"
-              aria-label={`Analysing ${name ?? "file"}`}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={pct}
-              aria-valuetext={`${pct}%, ${progress?.stage ?? "starting"}`}
-            >
-              <div
-                className="h-full rounded-full bg-foreground/70 transition-[width] duration-300 ease-out"
-                style={{ width: `${(progress?.done ?? 0) * 100}%` }}
-              />
-            </div>
+            <ProgressBar
+              value={progress?.done ?? 0}
+              label={`Analysing ${name ?? "file"}`}
+              text={progress?.stage ?? "starting"}
+            />
             <div className="flex justify-between gap-3 text-xs tabular-nums">
               <span>{progress?.elapsed != null ? `${clock(progress.elapsed)} elapsed` : " "}</span>
               <span>{progress?.eta != null && progress.eta > 0 ? `about ${clock(progress.eta)} left` : ""}</span>
@@ -64,7 +59,17 @@ export function EmptyState({ analysing, error, name, progress }: EmptyStateProps
           </p>
         </>
       ) : error ? (
-        <p className="text-sm text-destructive">{error}</p>
+        <>
+          <p className="max-w-md truncate text-sm text-foreground" title={name}>
+            {name}
+          </p>
+          <p role="alert" className="max-w-xl text-sm break-words text-destructive">
+            {error}
+          </p>
+          <Button variant="outline" size="sm" onClick={onRetry}>
+            Try again
+          </Button>
+        </>
       ) : (
         <>
           <AudioWaveform className="size-10" />
