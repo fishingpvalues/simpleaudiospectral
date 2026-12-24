@@ -28,7 +28,13 @@ import { useViewHistory } from "@/hooks/useViewHistory"
 import { cn } from "@/lib/utils"
 
 export function App() {
-  const { dir, setDir, path, setPath } = useHashRoute()
+  const [scanDir, setScanDir] = useState<string | null>(null)
+  /** The scan the open file was picked from. */
+  const [lastScan, setLastScan] = useState<string | null>(null)
+  const { dir, setDir, path, setPath } = useHashRoute((d, file) => {
+    // A file goes in front of the scan; Back from one returns to its scan.
+    setScanDir(file == null && lastScan === d ? lastScan : null)
+  })
   const { settings, setSettings, set } = useSettings()
   const { view, setView, back, reset: resetView } = useViewHistory({ t0: 0, t1: 1, f0: 0, f1: 22050 })
   const onLoaded = useCallback((i: Info) => resetView(fullView(i.duration, i.sampleRate)), [resetView])
@@ -39,9 +45,6 @@ export function App() {
   const { zoom, fit, pan, detailZoom, jump } = useViewActions(info, setView, player.seek)
   const { exportPng, registerExport } = usePngExport(path, view)
 
-  const [scanDir, setScanDir] = useState<string | null>(null)
-  /** The scan the open file was picked from. */
-  const [lastScan, setLastScan] = useState<string | null>(null)
   const [viewSpec, setViewSpec] = useState<Spectrum | null>(null)
   const [cursor, setCursor] = useState<Cursor | null>(null)
   const [loading, setLoading] = useState(false)

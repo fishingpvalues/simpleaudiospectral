@@ -107,6 +107,23 @@ test("album scan lists every track with its verdict", async ({ page }) => {
   await expect(page.getByRole("banner")).toContainText("02 transcode.flac")
   await page.getByRole("button", { name: "Back to scan" }).click()
   await expect(main).toContainText("3 / 3 tracks")
+  // A link opened over the scan shows the file, not the table.
+  await page.evaluate(() => {
+    location.hash = "#dir=Artist%2FAlbum&file=Artist%2FAlbum%2F03%20wavpack.wv"
+  })
+  await expect(page.getByRole("banner")).toContainText("03 wavpack.wv")
+  await expect(main).not.toContainText("3 / 3 tracks")
+})
+
+test("the browser's Back button returns from a scanned track to its scan", async ({ page }) => {
+  await page.goto("/#dir=Artist%2FAlbum")
+  await page.getByRole("button", { name: /Scan/ }).first().click()
+  const main = page.getByRole("main")
+  await expect(main).toContainText("3 / 3 tracks")
+  await main.getByText("02 transcode.flac").click()
+  await expect(main).not.toContainText("3 / 3 tracks")
+  await page.goBack()
+  await expect(main).toContainText("3 / 3 tracks")
 })
 
 test("a scan names every track and shows the server's progress", async ({ page }) => {

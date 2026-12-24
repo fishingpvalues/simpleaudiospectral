@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react"
+import { useLatest } from "./useLatest"
 
 function readHash() {
   const p = new URLSearchParams(location.hash.slice(1))
   return { dir: p.get("dir") ?? "", file: p.get("file") }
 }
 
-/** The library folder and open file, mirrored in the URL hash (#dir=..&file=..). */
-export function useHashRoute() {
+/** The library folder and open file, mirrored in the URL hash (#dir=..&file=..).
+ * onNavigate: the browser moved there itself (Back, Forward, a pasted link). */
+export function useHashRoute(onNavigate: (dir: string, file: string | null) => void) {
+  const onNavigateRef = useLatest(onNavigate)
   const [init] = useState(readHash)
   const [dir, setDir] = useState(init.dir)
   const [path, setPath] = useState<string | null>(init.file)
@@ -26,10 +29,11 @@ export function useHashRoute() {
       const h = readHash()
       setDir(h.dir)
       setPath(h.file)
+      onNavigateRef.current(h.dir, h.file)
     }
     window.addEventListener("hashchange", onHash)
     return () => window.removeEventListener("hashchange", onHash)
-  }, [])
+  }, [onNavigateRef])
 
   return { dir, setDir, path, setPath }
 }
