@@ -196,9 +196,83 @@ def test_stored_analysis_loads_without_decoding(server):
     name = "Artist/Album/01 real.flac"
     full = os.path.join(config.ROOT, name)
     assert jget(server, f"/api/info?path={name.replace(' ', '%20')}")[0] == 200
-    pcm_file = pcm.PCM.file_for(full)
+    pcm_file = pcm.filename(pcm.PCM.open(full)[0])
     jobs.ANALYSES.clear()
     pcm.PCM.maps.clear()
     os.unlink(pcm_file)
     code, _, _ = get(server, f"/api/info?path={name.replace(' ', '%20')}")
     assert code == 200 and not os.path.exists(pcm_file)
+
+
+def test_failure_reaches_every_follower(server):
+    """The first request that sees the error must not swallow it for the
+    others, which would start the hopeless analysis again."""
+    with open(os.path.join(config.ROOT, "broken2.flac"), "wb") as f:
+        f.write(b"still not audio")
+    assert get(server, "/api/analysis?path=broken2.flac&wait=60")[0] == 500
+    for path in ("/api/info?path=broken2.flac", "/api/stats?path=broken2.flac"):
+        assert get(server, path)[0] == 500
+
+
+def test_scan_reports_real_progress(server):
+    """progress=1: every track named at once, a fraction that never goes back
+    while tracks are analysed, and the same rows as without it."""
+    album = os.path.join(config.ROOT, "Scan")
+    os.makedirs(album)
+    for i in range(3):
+        _fresh(album, f"{i}.flac", 20)
+    code, _, body = get(server, "/api/scan?path=Scan&progress=1")
+    lines = [json.loads(x) for x in body.decode().splitlines()]
+    assert code == 200 and lines[0] == {"total": 3, "names": ["0.flac", "1.flac", "2.flac"]}
+    rows = [x for x in lines[1:] if "progress" not in x]
+    assert [r["name"] for r in rows] == ["0.flac", "1.flac", "2.flac"]
+    done = [x["progress"]["done"] for x in lines if "progress" in x]
+    assert done and done == sorted(done) and done[0] >= 0 and done[-1] <= 1
+    # Stored now: rows only, nothing to wait for.
+    lines = [json.loads(x) for x in get(server, "/api/scan?path=Scan&progress=1")[2].splitlines()]
+    assert len(lines) == 4 and not any("progress" in x for x in lines)
+
+
+def test_view_progress_of_an_evicted_track(server):
+    """The decode a view waits for is visible under the request's rid."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    name = _fresh(config.ROOT, "view.flac", 600)
+    seen = []
+    with ThreadPoolExecutor(1) as pool:
+        req = pool.submit(get, server, f"/api/stft?path={name}&cols=1200&rows=300", {"X-View-Id": "abc-1"})
+        while not req.done():
+            seen.append(jget(server, "/api/view-progress?rid=abc-1")[1])
+        assert req.result()[0] == 200
+    seen = [s for s in seen if s]
+    assert {"Decoding", "Spectrogram"} & {s["stage"] for s in seen}
+    assert all(0 <= s["done"] <= 1 for s in seen)
+    assert jget(server, "/api/view-progress?rid=abc-1")[1] == {}
+
+
+def test_abandoned_view_frees_its_slot(server, monkeypatch):
+    """A browser that zooms on closes the old request: its work stops."""
+    import socket
+    import threading
+    import time
+    import urllib.parse
+
+    from simpleaudiospectral import views
+
+    stopped = threading.Event()
+
+    def endless(*args):
+        try:
+            while True:
+                time.sleep(0.01)
+                args[-1](0.5)
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(views, "stft_view", endless)
+    s = socket.create_connection(("127.0.0.1", urllib.parse.urlparse(server).port))
+    s.sendall(b"GET /api/stft?path=padded24.flac HTTP/1.1\r\nHost: x\r\n\r\n")
+    time.sleep(0.5)
+    assert not stopped.is_set()
+    s.close()
+    assert stopped.wait(5)

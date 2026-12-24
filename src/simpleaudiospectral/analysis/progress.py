@@ -29,16 +29,17 @@ from dataclasses import dataclass, field
 # measured so far, for the time estimate.
 PRIORS = {
     "decode": 0.03,  # FLAC about 0.02, MP3 and Opus about 0.04
-    "levels": 0.03,
-    "spectra": 0.09,
+    "levels": 0.06,
+    "spectra": 0.13,
     "percentiles": 0.01,
-    "sfb21": 0.01,
-    "loudness": 0.1,
-    "bits": 0.03,
-    "soxbits": 0.06,
+    "sfb21": 0.012,
+    "loudness": 0.155,
+    "bits": 0.045,
+    "soxbits": 0.025,
 }
 LABELS = {
     "queued": "Reading the file",
+    "waiting": "Waiting for another analysis to finish",
     "decode": "Decoding",
     "levels": "Levels, loudness blocks and waveform",
     "spectra": "Spectrum of every frame",
@@ -122,7 +123,20 @@ class Tracker:
             if st.done >= 1.0:
                 st.ended = now
             if key in MAIN:
-                self.current = key
+                # A finished stage hands over at once: the next one reports only
+                # after its first chunk.
+                i = MAIN.index(key) + (st.ended is not None)
+                self.current = MAIN[min(i, len(MAIN) - 1)]
+
+    def waiting(self) -> None:
+        """All analysis slots are taken; nothing of this file is measured yet."""
+        with self.lock:
+            self.current = "waiting"
+
+    def running(self) -> None:
+        """This analysis got its slot; the clock starts now."""
+        with self.lock:
+            self.current, self.t0 = "queued", time.monotonic()
 
     def complete(self, key: str) -> None:
         """A stage that is finished, or skipped for this file."""

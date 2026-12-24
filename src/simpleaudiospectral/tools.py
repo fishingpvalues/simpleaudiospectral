@@ -114,6 +114,16 @@ def ffmpeg_fraction(duration: float) -> Callable[[str], float | None]:
     return parse
 
 
+def ffmpeg_error(stderr: bytes) -> str:
+    """What went wrong, in one line: ffmpeg's first complaints without the
+    progress block, the [component @ address] prefixes and repeats."""
+    lines = (
+        re.sub(r"^(\[[^\]]*\]\s*)+", "", x).strip() for x in stderr.decode(errors="replace").splitlines()
+    )
+    said = list(dict.fromkeys(x for x in lines if x and not re.match(r"\w+=", x)))
+    return ("; ".join(said[:2]) or "no audio in the file")[:200]
+
+
 _SOX_IN = re.compile(r"In:\s*([\d.]+)%")
 
 
@@ -232,9 +242,19 @@ def wav_s32_stream(path: str) -> subprocess.Popen:
     )
 
 
-def sox_bitdepth(path: str, on_progress: OnProgress | None = None) -> str | None:
-    """SoX `stats` bit depth as used/declared, e.g. "16/24" for a padded 24-bit file."""
-    p = run_tracked(["sox", "-S", path, "-n", "stats"], sox_fraction, on_progress, config.TIMEOUT * 10)
+def raw_input(raw: tuple[str, int, int]) -> list[str]:
+    """ffmpeg input options for decoded PCM: (file, sample rate, channels)."""
+    return ["-f", "f32le", "-ar", str(raw[1]), "-ac", str(raw[2]), "-i", raw[0]]
+
+
+def sox_bitdepth(
+    path: str, on_progress: OnProgress | None = None, raw: tuple[str, int, int] | None = None
+) -> str | None:
+    """SoX `stats` bit depth as used/declared, e.g. "16/24" for a padded 24-bit
+    file. raw reads the decoded PCM instead of decoding the source once more;
+    the same answer where the PCM holds every sample exactly."""
+    src = ["-t", "f32", "-r", str(raw[1]), "-c", str(raw[2]), raw[0]] if raw else [path]
+    p = run_tracked(["sox", "-S", *src, "-n", "stats"], sox_fraction, on_progress, config.TIMEOUT * 10)
     for line in p.stderr.decode(errors="replace").splitlines():
         if line.startswith("Bit-depth"):
             return line.split()[1]

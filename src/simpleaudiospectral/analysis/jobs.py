@@ -1,28 +1,32 @@
-"""Running analyses: one per file at a time, in the background, cached in
-memory and persisted next to the decoded PCM, so a file is analysed once per
-app version.
+"""Running analyses: one per file at a time, a few files at once (slots.py), in
+the background, cached in memory and persisted next to the decoded PCM, so a
+file is analysed once.
 """
 
 import collections
 import contextlib
 import json
 import os
+import sys
 import threading
+import time
 
 import numpy as np
 
-from .. import config, tools
+from .. import config, janitor, tools
 from .. import pcm as pcm_cache
 from .passes import measure
 from .progress import Tracker
+from .slots import OPENED, SCANNED, SLOTS
 
 ANALYSES: collections.OrderedDict = collections.OrderedDict()  # (path, mtime) -> result
 LOCK = threading.Lock()
 RUNNING: dict = {}  # (path, mtime) -> Event, set when that analysis ends
 PROGRESS: dict = {}  # (path, mtime) -> progress.Tracker of a running analysis
-ERRORS: dict = {}  # (path, mtime) -> message, reported on the next poll
+ERRORS: dict = {}  # (path, mtime) -> (message, when), see error_of()
 SCAN_ROWS: dict = {}  # (path, mtime) -> album-scan row
 MAX_CACHED = 16
+ERROR_TTL = 5.0  # seconds a failure is reported before a request tries again
 
 
 def key_of(path: str) -> tuple[str, float]:
@@ -33,22 +37,37 @@ def cached(path: str) -> dict | None:
     return ANALYSES.get(key_of(path))
 
 
+def error_of(path: str) -> str | None:
+    """Why the last analysis of `path` failed, for ERROR_TTL seconds: everyone
+    following it hears about it, and nobody starts it again meanwhile."""
+    key = key_of(path)
+    err = ERRORS.get(key)
+    if err is None:
+        return None
+    if time.monotonic() - err[1] > ERROR_TTL:
+        ERRORS.pop(key, None)
+        return None
+    return err[0]
+
+
 def start(path: str) -> dict | None:
     """The result when it is ready; otherwise start the analysis in the
     background (if it is not running) and return None. progress() says how
-    far it is, ERRORS whether it failed."""
+    far it is, error_of() whether it failed."""
     key = key_of(path)
+    if error_of(path) is not None:
+        return None
     with LOCK:
         if key in ANALYSES:
             ANALYSES.move_to_end(key)
             return ANALYSES[key]
         if key in RUNNING or key in PROGRESS:
             return None  # running, or started and about to run
-    stored = _load(*_persist_paths(pcm_cache.PCM.file_for(path)))  # one ffprobe, no decode
+    saved = _load(*janitor.result_paths(path))  # one stat, no probe, no decode
     with LOCK:
-        if stored is not None:
-            _remember(key, stored)
-            return stored
+        if saved is not None:
+            _remember(key, saved)
+            return saved
         if key in RUNNING or key in PROGRESS:
             return None
         PROGRESS[key] = Tracker()  # visible before the thread runs: no "queued" gap
@@ -80,7 +99,12 @@ def _run_reporting_errors(path: str) -> None:
         run(path)
 
 
-def run(path: str) -> dict:
+def stored(path: str) -> bool:
+    """Whether the analysis of `path` is available without running it."""
+    return key_of(path) in ANALYSES or os.path.exists(janitor.result_paths(path)[0])
+
+
+def run(path: str, priority: int = OPENED) -> dict:
     """The analysis of `path`, computing it if needed; concurrent callers for
     the same file wait for one run."""
     key = key_of(path)
@@ -97,18 +121,26 @@ def run(path: str) -> dict:
         with LOCK:
             if key in ANALYSES:
                 return ANALYSES[key]
-        raise RuntimeError("analysis failed")
+        raise RuntimeError(error_of(path) or "analysis failed")
     ok = False
     try:
-        res = _load_or_measure(path, key)
+        res = _load(*janitor.result_paths(path))
+        fresh = res is None
+        if res is None:
+            res = _measure(path, key, priority)
         with LOCK:
-            _remember(key, res)
+            _remember(key, res)  # shown now, written after
         ok = True
+        if fresh:
+            try:
+                _save(res, *janitor.result_paths(path))
+            except OSError as e:  # a full disk costs the stored copy, not the result
+                sys.stderr.write(f"cannot store the analysis: {e}\n")
         return res
     except Exception as e:
         # Recorded before RUNNING is cleared, so a poller never sees the
         # analysis as neither running, done nor failed.
-        ERRORS[key] = str(e)[-300:]
+        ERRORS[key] = (str(e)[-300:], time.monotonic())
         raise
     finally:
         with LOCK:
@@ -119,29 +151,21 @@ def run(path: str) -> dict:
         ev.set()
 
 
-def _persist_paths(pcm_file: str) -> tuple[str, str]:
-    base = os.path.splitext(pcm_file)[0] + f".analysis-{config.VERSION}"
-    return base + ".json", base + ".npz"
-
-
-def _load_or_measure(path: str, key: tuple) -> dict:
-    """A stored result is found from the PCM's name alone, so it loads
-    without decoding even after the PCM itself was evicted."""
-    fn, npz = _persist_paths(pcm_cache.PCM.file_for(path))
-    loaded = _load(fn, npz)
-    if loaded is not None:
-        return loaded
+def _measure(path: str, key: tuple, priority: int) -> dict:
     with LOCK:
         tracker = PROGRESS.get(key)
         if tracker is None:
             tracker = PROGRESS[key] = Tracker()
-    meta = tools.ffprobe(path)  # cached: the decode and measure() probe the same file
-    tracker.mrows = meta["duration"] * meta["sampleRate"] / 1e6
-    mm, sr = pcm_cache.PCM.open(path, lambda f: tracker.update("decode", f))
-    tracker.complete("decode")
-    res = measure(path, mm, sr, tracker.update)
-    _save(res, fn, npz)
-    return res
+    SLOTS.acquire(priority, tracker.waiting)
+    try:
+        tracker.running()
+        meta = tools.ffprobe(path)  # cached: the decode and measure() probe the same file
+        tracker.mrows = meta["duration"] * meta["sampleRate"] / 1e6
+        with pcm_cache.PCM.pinned(path, lambda f: tracker.update("decode", f)) as (mm, sr):
+            tracker.complete("decode")
+            return measure(path, mm, sr, tracker.update)
+    finally:
+        SLOTS.release()
 
 
 def _load(fn: str, npz: str) -> dict | None:
@@ -153,6 +177,8 @@ def _load(fn: str, npz: str) -> dict | None:
         with np.load(npz) as z:
             res["index"] = {k[3:]: (z[k], z["mx_" + k[3:]]) for k in z.files if k.startswith("mn_")}
             res["gonio"] = (z["gonio"], res["goniometerCorrelation"]) if "gonio" in z.files else None
+        for f in (fn, npz):
+            os.utime(f)  # last use, for the janitor
         return res
     except (OSError, ValueError, KeyError):
         return None
@@ -169,20 +195,22 @@ def _save(res: dict, fn: str, npz: str) -> None:
     arrays = {f"mn_{k}": v[0] for k, v in res["index"].items()}
     arrays.update({f"mx_{k}": v[1] for k, v in res["index"].items()})
     if res["gonio"]:
-        arrays["gonio"] = res["gonio"][0]
-    np.savez(npz[:-4] + ".tmp.npz", **arrays)
+        arrays["gonio"] = res["gonio"][0]  # integer counts
+    np.savez_compressed(npz[:-4] + ".tmp.npz", **arrays)
     os.replace(npz[:-4] + ".tmp.npz", npz)
     os.replace(tmp, fn)
 
 
 def scan_row(path: str) -> dict:
-    """One album-scan row, from the (cached) analysis. Only a miss takes a job slot."""
+    """One album-scan row, from the (cached) analysis."""
     key = key_of(path)
     row = SCAN_ROWS.get(key)
     if row is not None:
         return row
-    with config.JOBS:
-        res = run(path)
+    fresh = not stored(path)
+    res = run(path, SCANNED)
+    if fresh:
+        pcm_cache.PCM.demote(path)
     meta, a, st = res["meta"], res["analysis"] or {}, res["stats"]
     dyn, loud = st["dynamics"] or {}, st["loudness"] or {}
     row = {

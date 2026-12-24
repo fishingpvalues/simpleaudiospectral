@@ -17,6 +17,7 @@ GET_ROUTES = {
     "/api/gonio": views.gonio,
     "/api/stft": views.stft,
     "/api/wave": views.wave,
+    "/api/view-progress": views.view_progress,
     "/api/audio": media.audio,
     "/api/spectrogram": media.spectrogram,
 }

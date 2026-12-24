@@ -16,6 +16,8 @@ import numpy as np
 
 from . import config, dsp, tools
 
+DISK_RESERVE = 512 * 1024**2  # bytes a decode leaves free on the disk when it can
+
 
 class Derived:
     """Mix or side of a stereo memmap, computed per slice so the whole track
@@ -74,32 +76,69 @@ def _writable_dir() -> str:
 
 class PcmCache:
     """Memory maps of decoded files, keyed by path and mtime. Concurrent
-    requests for the same file wait for one decode instead of starting their own."""
+    requests for the same file wait for one decode instead of starting their own.
+
+    On disk: <hash>.<rate>.<channels>.f32, its mtime being its last use. A
+    decode that an analysis is reading is pinned and never evicted; a view
+    needs no pin, because its memory map keeps the data until it is done."""
 
     def __init__(self) -> None:
         self.maps: collections.OrderedDict = collections.OrderedDict()
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.decoding: dict = {}
         self.progress: dict = {}  # key -> fraction of a running decode
+        self.pins: collections.Counter = collections.Counter()  # file -> readers by name
         self.dir: str | None = None
 
-    def get(self, path: str, ch: str):
+    def get(self, path: str, ch: str, on_progress: tools.OnProgress | None = None):
         """One channel ("left", "right", "mix" or "side") and the sample rate."""
-        mm, sr = self.open(path)
+        mm, sr = self.open(path, on_progress)
         if ch == "left":
             return mm[:, 0], sr
         if ch == "right":
             return (mm[:, 1] if mm.shape[1] > 1 else mm[:, 0]), sr
         return Derived(mm, "side" if ch == "side" else "mix"), sr
 
+    @contextlib.contextmanager
+    def pinned(self, path: str, on_progress: tools.OnProgress | None = None):
+        """open(), with the file guaranteed to stay on disk inside the block:
+        the passes and the external tools read it by name."""
+        while True:
+            mm, sr = self.open(path, on_progress)
+            fn = filename(mm)
+            with self.lock:
+                if os.path.exists(fn):  # not evicted since open() returned
+                    self.pins[fn] += 1
+                    break
+        try:
+            yield mm, sr
+        finally:
+            with self.lock:
+                self.pins[fn] -= 1
+                if not self.pins[fn]:
+                    del self.pins[fn]
+
+    def _mapped(self, key: tuple) -> tuple[np.memmap, int] | None:
+        """A map that is still backed by a file on disk (LOCK held)."""
+        val = self.maps.get(key)
+        if val is None:
+            return None
+        try:
+            os.utime(filename(val[0]))  # last use, for the eviction order
+        except OSError:
+            del self.maps[key]
+            return None
+        self.maps.move_to_end(key)
+        return val
+
     def open(self, path: str, on_progress: tools.OnProgress | None = None) -> tuple[np.memmap, int]:
         """The decoded file and its sample rate, decoding it on first use.
         on_progress(f) follows the decode, also when another request started it."""
         key = (path, os.path.getmtime(path))
         with self.lock:
-            if key in self.maps:
-                self.maps.move_to_end(key)
-                return self.maps[key]
+            val = self._mapped(key)
+            if val is not None:
+                return val
             ev = self.decoding.get(key)
             owner = ev is None
             if owner:
@@ -107,7 +146,7 @@ class PcmCache:
                 self.progress[key] = 0.0
         if not owner:
             deadline = time.monotonic() + config.TIMEOUT * 10
-            while not ev.wait(0.25) and time.monotonic() < deadline:
+            while not ev.wait(0.1) and time.monotonic() < deadline:
                 if on_progress:
                     on_progress(self.progress.get(key, 0.0))
             with self.lock:
@@ -118,7 +157,10 @@ class PcmCache:
         def report(f: float) -> None:
             self.progress[key] = f
             if on_progress:
-                on_progress(f)
+                # The decode serves everyone waiting for it: a request that
+                # went away stops following, not decoding.
+                with contextlib.suppress(ConnectionError):
+                    on_progress(f)
 
         try:
             val = self._decode(path, key, report)
@@ -133,63 +175,83 @@ class PcmCache:
                 self.progress.pop(key, None)
             ev.set()
 
-    def file_for(self, path: str) -> str:
-        """Where the decode of `path` lives (or will live), without decoding:
-        derived results stored next to it are found even after the PCM itself
-        was evicted."""
-        key = (path, os.path.getmtime(path))
-        with self.lock:
-            if key in self.maps:
-                return filename(self.maps[key][0])
-        sr, nch, _ = tools.stream_layout(path)
-        return self._name(key, sr, nch)
+    def base(self, path: str) -> str:
+        """Common start of the names of everything stored about this version
+        of `path`. Needs no probe, so a stored analysis is found with one stat."""
+        return self._base((path, os.path.getmtime(path)))
 
-    def _name(self, key: tuple, sr: int, nch: int) -> str:
+    def _base(self, key: tuple) -> str:
         if self.dir is None:
             self.dir = _writable_dir()
             dsp.core.SPILL_DIR = self.dir  # large per-bin matrices spill next to the PCM
-        name = hashlib.sha256(repr(key).encode()).hexdigest()[:32]
-        return os.path.join(self.dir, f"{name}.{sr}.{nch}.f32")
+        return os.path.join(self.dir, hashlib.sha256(repr(key).encode()).hexdigest()[:32])
 
     def _decode(self, path: str, key: tuple, report: tools.OnProgress) -> tuple[np.memmap, int]:
         sr, nch, duration = tools.stream_layout(path)
-        fn = self._name(key, sr, nch)
+        fn = f"{self._base(key)}.{sr}.{nch}.f32"
         if not os.path.exists(fn):
+            self.make_room(int(duration * sr) * nch * 4)
             tmp = f"{fn}.{threading.get_ident()}.tmp"
-            with open(tmp, "wb") as out:
-                r = tools.decode_f32(path, nch, out, duration, report)
-            if r.returncode != 0 or os.path.getsize(tmp) == 0:
-                os.unlink(tmp)
-                err = "\n".join(
-                    ln for ln in r.stderr.decode(errors="replace").splitlines() if "=" not in ln[:20]
-                )
-                raise RuntimeError("decode failed: " + err[-300:])
-            os.replace(tmp, fn)
-            self._evict(keep=fn)
+            try:
+                with open(tmp, "wb") as out:
+                    r = tools.decode_f32(path, nch, out, duration, report)
+                if r.returncode != 0 or os.path.getsize(tmp) == 0:
+                    raise RuntimeError("decode failed: " + tools.ffmpeg_error(r.stderr))
+                os.replace(tmp, fn)
+            finally:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(tmp)
         report(1.0)
-        os.utime(fn)  # mtime marks last use; atime is usually noatime
+        os.utime(fn)
         n = os.path.getsize(fn) // (4 * nch)
         return np.memmap(fn, dtype=np.float32, mode="r", shape=(n, nch)), sr
 
-    def _evict(self, keep: str) -> None:
-        """Delete the least recently used decodes beyond PCM_DISK_GB, and
-        stored analyses of other app versions (never read again)."""
-        files = []
-        current = f".analysis-{config.VERSION}."
-        for e in os.scandir(self.dir):
-            if ".analysis-" in e.name and current not in e.name:
-                with contextlib.suppress(OSError):
-                    os.unlink(e.path)
-            elif e.name.endswith(".f32"):
-                st = e.stat()
-                files.append((st.st_mtime, st.st_size, e.path))
-        total = sum(f[1] for f in files)
-        for _, size, fpath in sorted(files):
-            if total <= config.PCM_DISK_BUDGET:
-                break
-            if fpath != keep:
-                os.unlink(fpath)  # an open memmap keeps its inode until closed
+    def make_room(self, incoming: int = 0, max_age: float | None = None) -> None:
+        """Delete decodes, least recently used first, until `incoming` more
+        bytes fit in PCM_DISK_GB and on the disk; and those unused for max_age."""
+        with self.lock:
+            if self.dir is None:
+                self._base(("", 0.0))
+            now = time.time()
+            files = []
+            for e in os.scandir(self.dir):
+                if e.name.endswith(".f32"):
+                    st = e.stat()
+                    files.append((st.st_mtime, st.st_size, e.path))
+            total = incoming + sum(f[1] for f in files)
+            v = os.statvfs(str(self.dir))
+            short = incoming + DISK_RESERVE - v.f_bavail * v.f_frsize
+            for used, size, fn in sorted(files):
+                old = max_age is not None and now - used > max_age
+                if not old and total <= config.PCM_DISK_BUDGET and short <= 0:
+                    break
+                if self.pins[fn]:
+                    continue
+                self._delete(fn)
                 total -= size
+                short -= size
+        if incoming and short > DISK_RESERVE:  # even the reserve would not do
+            raise RuntimeError(f"not enough disk space to decode this file: {incoming / 1e9:.1f} GB needed")
+
+    def _delete(self, fn: str) -> None:
+        """Remove a decode and forget its map, which would keep the space
+        allocated for as long as it is open (LOCK held)."""
+        for key in [k for k, (mm, _) in self.maps.items() if filename(mm) == fn]:
+            del self.maps[key]
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(fn)
+
+    def demote(self, path: str) -> None:
+        """Make this decode the first to go: an album scan has read it once
+        and nobody has opened the track."""
+        with contextlib.suppress(OSError), self.lock:
+            base = self.base(path)
+            for key, (mm, _) in list(self.maps.items()):
+                fn = filename(mm)
+                if fn.startswith(base):
+                    if not self.pins[fn]:
+                        os.utime(fn, (0, time.time() - (config.PCM_MAX_AGE or 86400) * 0.9))
+                    del self.maps[key]
 
 
 PCM = PcmCache()

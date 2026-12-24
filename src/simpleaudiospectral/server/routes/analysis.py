@@ -10,28 +10,27 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from typing import TYPE_CHECKING
 
 from ... import config, library
 from ...analysis import jobs
+from ..work import client_gone
 from .params import num
 
 if TYPE_CHECKING:
     from ..handler import Handler, Query
 
 MAX_WAIT = 600  # seconds a request may hold for a result
-TICK = 0.25  # seconds between progress events
+TICK = 0.2  # seconds between progress events
 
 
 def _failed(h: Handler, full: str) -> bool:
-    key = jobs.key_of(full)
-    if key in jobs.ERRORS:
-        h.send(
-            500, {"error": "analysis failed: " + jobs.ERRORS.pop(key)}, headers={"Cache-Control": "no-store"}
-        )
-        return True
-    return False
+    err = jobs.error_of(full)
+    if err is not None:
+        h.send(500, {"error": "analysis failed: " + err}, headers={"Cache-Control": "no-store"})
+    return err is not None
 
 
 def _result(h: Handler, q: Query) -> dict | None:
@@ -42,7 +41,7 @@ def _result(h: Handler, q: Query) -> dict | None:
     deadline = time.monotonic() + num(q, "wait", 0, 0, MAX_WAIT)
     while res is None and time.monotonic() < deadline:
         key = jobs.key_of(full)
-        if key in jobs.ERRORS:
+        if jobs.error_of(full) is not None or client_gone(h):
             break
         ev = jobs.RUNNING.get(key)
         if ev is not None:
@@ -108,12 +107,14 @@ def progress(h: Handler, q: Query) -> None:
         h.write_chunk(f"event: {name}\ndata: {json.dumps(data)}\n\n".encode())
         h.wfile.flush()
 
-    key = jobs.key_of(full)
     last, quiet_since = None, time.monotonic()
     deadline = time.monotonic() + config.TIMEOUT * 20
     while time.monotonic() < deadline:
-        if key in jobs.ERRORS:
-            event("failed", {"error": "analysis failed: " + jobs.ERRORS.pop(key)})
+        err = jobs.error_of(full)
+        if err is not None:
+            event("failed", {"error": "analysis failed: " + err})
+            break
+        if client_gone(h):
             break
         snap = jobs.progress(full)
         if snap is None:  # neither running nor ready: evicted from memory meanwhile
@@ -134,19 +135,83 @@ def progress(h: Handler, q: Query) -> None:
 
 
 def scan(h: Handler, q: Query) -> None:
-    """Album scan: NDJSON, a {"total": n} line, then one row per track as it finishes."""
+    """Album scan: NDJSON, a {"total": n} line, then one row per track as it
+    finishes. With progress=1 the first line also names every track, stored
+    results come first, and {"progress": ...} lines follow the work."""
     files = library.audio_files(library.resolve_dir(q.get("path", "")))
-    h.start_chunked("application/x-ndjson", {"Cache-Control": "no-store"})
+    detail = q.get("progress") == "1"
+    h.start_chunked("application/x-ndjson", {"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     def line(obj: dict) -> None:
         h.write_chunk((json.dumps(obj) + "\n").encode())
         h.wfile.flush()
 
-    line({"total": len(files)})
+    todo = [f for f in files if not jobs.stored(f)]
+    if detail:
+        line({"total": len(files), "names": [os.path.basename(f) for f in files]})
+        fresh = set(todo)
+        files = [f for f in files if f not in fresh] + todo
+    else:
+        line({"total": len(files)})
+    follow = ScanProgress(todo)
     for f in files:
-        try:
-            row = jobs.scan_row(f)
-        except Exception as e:
-            row = {"name": os.path.basename(f), "error": str(e)[-200:]}
+        row = _follow_row(h, f, (lambda snap: line({"progress": snap})) if detail else None, follow)
+        if row is None:
+            return  # nobody listens; the track being analysed still finishes
         line(row)
     h.end_chunked()
+
+
+class ScanProgress:
+    """Overall fraction of a scan: the tracks still to analyse, weighted by
+    file size, the running one by its own measured progress."""
+
+    def __init__(self, todo: list[str]) -> None:
+        self.size = {f: max(1, os.path.getsize(f)) for f in todo}
+        self.total = sum(self.size.values())
+        self.finished = 0
+        self.t0 = time.monotonic()
+
+    def snapshot(self, path: str) -> dict:
+        snap = jobs.progress(path) or {"stage": "Queued", "done": 0.0}
+        part = self.size.get(path, 0) * snap["done"]
+        done = min(1.0, (self.finished + part) / self.total) if self.total else 1.0
+        elapsed = time.monotonic() - self.t0
+        return {
+            "name": os.path.basename(path),
+            "stage": snap["stage"],
+            "track": snap["done"],
+            "done": round(done, 4),
+            "elapsed": round(elapsed, 1),
+            "eta": round(elapsed / done * (1 - done), 1) if done > 0.02 and elapsed >= 1 else None,
+        }
+
+    def finish(self, path: str) -> None:
+        self.finished += self.size.get(path, 0)
+
+
+def _follow_row(h: Handler, path: str, report, follow: ScanProgress) -> dict | None:
+    """The scan row of one track, reporting while it is analysed; None when
+    the client has gone."""
+    out: dict = {}
+
+    def work() -> None:
+        try:
+            out.update(jobs.scan_row(path))
+        except Exception as e:
+            out.update(name=os.path.basename(path), error=str(e)[-200:])
+
+    if path not in follow.size:
+        work()  # stored: a file read
+        return out
+    t = threading.Thread(target=work, daemon=True, name="scan")
+    t.start()
+    while t.is_alive():
+        t.join(TICK)
+        if client_gone(h):
+            h.close_connection = True
+            return None
+        if report and t.is_alive():
+            report(follow.snapshot(path))
+    follow.finish(path)
+    return out
