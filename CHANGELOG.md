@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.0.12](https://github.com/fishingpvalues/simpleaudiospectral/compare/v0.0.11...v0.0.12) (2026-12-24)
+
+
+### Features
+
+* **cache:** limits, cleanup, a queue and progress for scans and views ([fb09b27](https://github.com/fishingpvalues/simpleaudiospectral/commit/fb09b2745cf7f37c33d651b4aba0d80a0ca6d62f))
+* faster, leaner analysis, bounded caches and progress for scans and views ([269b87c](https://github.com/fishingpvalues/simpleaudiospectral/commit/269b87c1fb9e04707456967acebe1b3d834aaa51))
+* **web:** real progress for scans and views, next and previous track ([0edabaa](https://github.com/fishingpvalues/simpleaudiospectral/commit/0edabaa253d400f71c26f969ef301547405c4f31))
+
+
+### Performance
+
+* **analysis:** half the time and a third of the memory ([537dbc1](https://github.com/fishingpvalues/simpleaudiospectral/commit/537dbc1247aa74406ea753c39e41339c7fa6bbd9))
+
 ## [0.0.11](https://github.com/fishingpvalues/simpleaudiospectral/compare/v0.0.10...v0.0.11) (2026-12-24)
 
 
