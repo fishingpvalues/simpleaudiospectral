@@ -62,7 +62,7 @@ def test_spectrum_percentiles_identical(small_chunks, monkeypatch, buf_frames):
     """None: one spill block; 37: many blocks of an odd width, so the read-back
     stitches columns from every block."""
     if buf_frames:
-        monkeypatch.setattr(dsp.SpectrumPercentiles, "BUF_BYTES", buf_frames * 513 * 8)
+        monkeypatch.setattr(dsp.RowPercentiles, "BLOCK_BYTES", buf_frames * 513 * 8)
     x, _ = signal()
     n, hop = 1024, 512
     fr = ref_frames(x, n, hop)
@@ -74,6 +74,55 @@ def test_spectrum_percentiles_identical(small_chunks, monkeypatch, buf_frames):
     got, used = dsp.spectrum_percentiles(x, SR, n=n, hop=hop)
     assert used == len(fr)
     np.testing.assert_array_equal(got, ref)
+
+
+@pytest.mark.parametrize("spill", [False, True])
+def test_stereo_percentiles_match_each_signal(small_chunks, monkeypatch, spill):
+    """Two transforms for four signals: the same percentiles as transforming
+    each signal, to float64 rounding, with values dropped in RAM or spilled."""
+    if not spill:
+        monkeypatch.setattr(dsp.core, "SPILL_RAM_BYTES", 1 << 30)
+        monkeypatch.setattr(dsp.RowPercentiles, "MIN_SPARE", 64)
+    left, right = signal(9)
+    n, hop = 1024, 512
+    sigs = {"left": left, "right": right, "mix": (left + right) * np.float32(0.5)}
+    sigs["side"] = (left - right) * np.float32(0.5)
+    keeps = {s: ref_loud(ref_frames(x, n, hop)) for s, x in sigs.items()}
+    qs = {s: (50, 90) if s == "mix" else (90,) for s in sigs}
+    sp = dsp.StereoPercentiles(n, hop, keeps, qs)
+    for a in range(0, len(left), 30011):
+        dsp.core.run_all(sp.pair_tasks(left[a : a + 30011], right[a : a + 30011]))
+    got = sp.finish()
+    win = np.hanning(n)
+    for s, x in sigs.items():
+        f = np.fft.rfft(ref_frames(x, n, hop)[keeps[s]] * win, axis=1)
+        db = 10 * np.log10((f.real**2 + f.imag**2) / (win.sum() / 2) ** 2 + 1e-30)
+        assert got[s][1] == len(db)
+        np.testing.assert_allclose(got[s][0], np.percentile(db, qs[s], axis=0), rtol=0, atol=1e-4)
+
+
+@pytest.mark.parametrize("total", [1, 2, 3, 10, 11, 299, 1500])
+@pytest.mark.parametrize("budget", [0, 1 << 30])
+@pytest.mark.parametrize("qs", [(50, 90), (90,), (0, 100)])
+def test_row_percentiles_identical(monkeypatch, tmp_path, total, budget, qs):
+    """Dropping values below the wanted rank changes nothing: every bit equal
+    to np.percentile over the whole matrix, ties included."""
+    monkeypatch.setattr(dsp.core, "SPILL_DIR", str(tmp_path))
+    monkeypatch.setattr(dsp.core, "SPILL_RAM_BYTES", budget)
+    monkeypatch.setattr(dsp.RowPercentiles, "MIN_SPARE", 16)
+    monkeypatch.setattr(dsp.RowPercentiles, "BLOCK_BYTES", 7 * 40 * 8)
+    v = np.random.default_rng(total).standard_normal((40, total))
+    v[3] = np.round(v[3])
+    v[4] = -300.0
+    rp = dsp.RowPercentiles(40, total, qs)
+    a = 0
+    while a < total:
+        k = min(total - a, rp.room, 13)
+        c = rp.reserve(k)
+        rp.buf[:, c : c + k] = v[:, a : a + k]
+        a += k
+    np.testing.assert_array_equal(rp.finish(), np.percentile(v, qs, axis=1))
+    assert not list(tmp_path.iterdir())
 
 
 def test_band_ratio_std_identical(small_chunks):

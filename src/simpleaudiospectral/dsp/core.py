@@ -7,7 +7,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-CHUNK = 1 << 22  # target samples per chunk (~16 MB of float32 per channel)
+# Target samples per chunk. Small on purpose: one chunk of float64 (4 MB) stays
+# in the CPU cache through every measurement of it, a pass holds a few MB
+# instead of hundreds, and progress moves every few seconds of audio.
+CHUNK = 1 << 19
+BATCH = 1 << 17  # samples of FFT input per worker task (1 MB of float64)
 
 
 def available_cpus() -> int:
@@ -28,7 +32,7 @@ def available_cpus() -> int:
 
 THREADS = max(1, min(8, available_cpus()))
 SPILL_DIR = tempfile.gettempdir()  # the app points this at the PCM volume
-SPILL_RAM_BYTES = 256 * 1024 * 1024  # below this the per-bin matrix stays in RAM
+SPILL_RAM_BYTES = 256 * 1024 * 1024  # per-bin values one analysis may hold in RAM, all signals together
 STFT_GROUP_BYTES = 32 * 1024 * 1024  # full-resolution columns held at once in the viewer
 POOL = ThreadPoolExecutor(THREADS, thread_name_prefix="dsp")
 
@@ -62,7 +66,27 @@ def spec_power(frames, win):
     return s.real**2 + s.imag**2
 
 
-def parallel_rows(frames, fn):
-    """fn over row blocks of frames on the worker pool; results in order."""
-    per = max(1, (4 * 1024 * 1024) // max(1, frames.shape[1]))
-    return list(POOL.map(fn, [frames[i : i + per] for i in range(0, len(frames), per)]))
+def batches(count, n):
+    """Slices of `count` frames of n samples, about BATCH samples each."""
+    per = max(1, BATCH // n)
+    return [slice(i, min(count, i + per)) for i in range(0, count, per)]
+
+
+def run_all(tasks):
+    """Every task on the worker pool; results in order. Not from a pool thread."""
+    return [f.result() for f in [POOL.submit(t) for t in tasks]]
+
+
+class Consumer:
+    """A measurement fed consecutive chunks. tasks() returns the work of one
+    chunk as independent callables and commit() takes their results in order,
+    so a pass can put the work of all its measurements on the pool at once."""
+
+    def tasks(self, seg, offset=0):
+        raise NotImplementedError
+
+    def commit(self, results):
+        pass
+
+    def feed(self, seg, offset=0):
+        self.commit(run_all(self.tasks(seg, offset)))

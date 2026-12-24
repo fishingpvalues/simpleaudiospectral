@@ -1,5 +1,6 @@
 """The file analysis: three sequential passes over the decoded PCM, each exact
-over the whole file (see dsp).
+over the whole file (see dsp). Within a pass, the work of every measurement on
+a chunk goes to the worker pool together.
 
 A: block statistics, frame loudness of every signal, waveform index
 B: per-bin percentile spectra (mix, and left/right/side for the per-channel
@@ -29,18 +30,6 @@ from .report import analysis_result
 Progress = Callable[[str, float], None]
 
 
-def signals(L32: np.ndarray, R32: np.ndarray, stereo: bool) -> dict[str, np.ndarray]:
-    """The analysed signals of one chunk (float32, as the viewer derives them)."""
-    if not stereo:
-        return {"mix": L32, "left": L32}
-    return {
-        "mix": (L32 + R32) * np.float32(0.5),
-        "left": L32,
-        "right": R32,
-        "side": (L32 - R32) * np.float32(0.5),
-    }
-
-
 def chunks(mm: np.memmap, step: int):
     """(offset, left, right) of consecutive chunks; right is left for mono."""
     n, stereo = mm.shape[0], mm.shape[1] > 1
@@ -64,7 +53,8 @@ class SideJobs:
             else:
                 jobs["bits"] = lambda: bit_usage(path, meta, lambda f: progress("bits", f))
         if ext in formats.SOX_BITDEPTH:
-            jobs["soxbits"] = lambda: tools.sox_bitdepth(path, lambda f: progress("soxbits", f))
+            src = raw if pcm_exact_for_bits(meta) else None
+            jobs["soxbits"] = lambda: tools.sox_bitdepth(path, lambda f: progress("soxbits", f), src)
         self.out: dict = {}
         for k in jobs:
             progress(k, 0.0)  # counted from the start, before its first report
@@ -90,68 +80,82 @@ class SideJobs:
 def pass_a(mm, sr, progress):
     """Block statistics, frame RMS of every signal, waveform index."""
     n, stereo = mm.shape[0], mm.shape[1] > 1
-    names = ("mix", "left", "right", "side") if stereo else ("mix",)
-    sm = dsp.Summary(sr, n, stereo)
+    names = ("mix", "left", "right", "side") if stereo else ("left",)
     rms = {s: dsp.FrameRMS(SPEC_N, SPEC_N // 2) for s in names}
     rms_hf = dsp.FrameRMS(HF_N, HF_N // 2)
-    index = {
-        s: dsp.BlockExtremes(WAVE_BLOCK)
-        for s in ("mix", "left", "right", "side")
-        if stereo or s in ("mix", "left")
+    index = {s: dsp.BlockExtremes(WAVE_BLOCK) for s in names}
+    # One square per sample serves the block statistics and every frame loudness.
+    taps: dict[str, list[Callable]] = {
+        s: [lambda v, _sq, e=index[s]: e.add(v), lambda _v, sq, r=rms[s]: r.feed_squares(sq)] for s in names
     }
+    taps[names[0]].append(lambda _v, sq: rms_hf.feed_squares(sq))
+    sm = dsp.Summary(sr, n, stereo, taps)
     for a, L32, R32 in chunks(mm, sm.chunk):
-        progress("levels", a / max(1, n))
         sm.feed_pair(L32, R32, a)
-        sig = signals(L32, R32, stereo)
-        for s in names:
-            rms[s].feed(sig[s], a)
-        rms_hf.feed(sig["mix"], a)
-        for s, e in index.items():
-            e.feed(sig[s], a)
+        progress("levels", (a + len(L32)) / n)
     progress("levels", 1.0)
     sm.finish()
     keeps = {s: dsp.loud_mask(rms[s].finish()) for s in names}
-    return sm, keeps, dsp.loud_mask(rms_hf.finish()), index
+    extremes = {s: e.finish() for s, e in index.items()}
+    if not stereo:
+        keeps, extremes["mix"] = {"mix": keeps["left"]}, extremes["left"]
+    return sm, keeps, dsp.loud_mask(rms_hf.finish()), extremes
+
+
+def _spectra(sm, keeps, stereo):
+    """The percentile spectra to measure. Identical channels are one signal,
+    and a silent channel has no spectrum."""
+    mix_only = not stereo or sm.identical
+    if mix_only:
+        return dsp.SpectrumPercentiles(SPEC_N, SPEC_N // 2, keeps["mix"], (50, 90))
+    heard = [s for s in keeps if s == "mix" or float(sm.pk["b3"][s].max(initial=0)) > 1e-6]
+    qs = {s: (50, 90) if s == "mix" else (90,) for s in heard}
+    return dsp.StereoPercentiles(SPEC_N, SPEC_N // 2, {s: keeps[s] for s in heard}, qs)
 
 
 def pass_b(mm, sr, sm, keeps, progress):
     """Per-bin percentiles, Welch spectrum, clicks, flat tops, goniometer."""
     n, stereo = mm.shape[0], mm.shape[1] > 1
-    spec = {"mix": dsp.SpectrumPercentiles(SPEC_N, SPEC_N // 2, keeps["mix"], (50, 90))}
-    for s in list(keeps)[1:]:
-        if float(sm.pk["b3"][s].max(initial=0)) > 1e-6:
-            spec[s] = dsp.SpectrumPercentiles(SPEC_N, SPEC_N // 2, keeps[s], (90,))
+    spec = _spectra(sm, keeps, stereo)
+    pairs = isinstance(spec, dsp.StereoPercentiles)
     welch = dsp.WelchMean(1 << 16, 1 << 15)
     clicks = dsp.IsolatedClicks(sr)
     flat = (
         [dsp.LevelRuns(sr, sm.peak, True) for _ in range(2 if stereo else 1)]
         if 0 < sm.peak < FULL_SCALE
-        else None
+        else []
     )
-    gonio = dsp.Goniometer(160, sm.ms_lim) if stereo else None
-    for a, L32, R32 in chunks(mm, dsp.core.CHUNK):
-        progress("spectra", a / max(1, n))
-        sig = signals(L32, R32, stereo)
-        for s, c in spec.items():
-            c.feed(sig[s], a)
-        welch.feed(sig["mix"], a)
-        clicks.feed(sig["mix"], a)
-        if flat:
-            flat[0].feed(L32, a)
-            if stereo:
-                flat[1].feed(R32, a)
-        if gonio:
-            gonio.feed_pair(L32, R32, a)
-    progress("spectra", 1.0)
-    pct = {}
-    for i, (s, c) in enumerate(spec.items()):
-        pct[s] = c.finish(lambda f, i=i: progress("percentiles", (i + f) / len(spec)))
+    gonio = dsp.Goniometer(160, sm.ms_lim, correlation=False) if stereo else None
+    try:
+        for a, L32, R32 in chunks(mm, dsp.core.CHUNK):
+            mix = (L32 + R32) * np.float32(0.5) if stereo else L32
+            work = [
+                (spec, spec.pair_tasks(L32, R32) if pairs else spec.tasks(mix, a)),
+                (welch, welch.tasks(mix, a)),
+                (clicks, clicks.tasks(mix, a)),
+                *((f, f.tasks(x, a)) for f, x in zip(flat, (L32, R32), strict=False)),
+            ]
+            if gonio:
+                work.append((gonio, gonio.pair_tasks(L32, R32)))
+            results = iter(dsp.core.run_all([t for _, ts in work for t in ts]))
+            for consumer, ts in work:
+                consumer.commit([next(results) for _ in ts])
+            progress("spectra", (a + len(L32)) / n)
+        progress("spectra", 1.0)
+        out = spec.finish(lambda f: progress("percentiles", f))
+    finally:
+        spec.close()
     progress("percentiles", 1.0)
+    pct = out if pairs else {"mix": out}
+    if stereo and sm.identical:
+        p90 = out[0][1:]
+        pct["left"] = pct["right"] = (p90, out[1])
     flat_res = None
     if flat:
         cs = [f.finish() for f in flat]
         flat_res = (sum(c for c, _ in cs), sorted(t for _, ts in cs for t in ts))
-    return pct, welch.finish(), clicks.finish(), flat_res, gonio.finish() if gonio else None
+    density = (gonio.density(), sm.correlation()) if gonio else None
+    return pct, welch.finish(), clicks.finish(), flat_res, density
 
 
 def pass_c(mm, sr, keep_hf, top_hz, progress) -> float | None:
@@ -159,8 +163,8 @@ def pass_c(mm, sr, keep_hf, top_hz, progress) -> float | None:
     n, stereo = mm.shape[0], mm.shape[1] > 1
     hf = dsp.BandRatioStd(sr, HF_N, HF_N // 2, keep_hf, HF_REF_BAND, (HF_BAND_START, top_hz))
     for a, L32, R32 in chunks(mm, dsp.core.CHUNK):
-        progress("sfb21", a / max(1, n))
-        hf.feed(signals(L32, R32, stereo)["mix"], a)
+        hf.feed((L32 + R32) * np.float32(0.5) if stereo else L32, a)
+        progress("sfb21", (a + len(L32)) / n)
     progress("sfb21", 1.0)
     return hf.finish()
 
@@ -208,6 +212,6 @@ def measure(path: str, mm: np.memmap, sr: int, progress: Progress) -> dict:
         "meta": meta,
         "analysis": analysis,
         "stats": stats,
-        "index": {s: e.finish() for s, e in index.items()},
+        "index": index,
         "gonio": gonio,
     }

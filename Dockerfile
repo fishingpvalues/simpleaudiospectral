@@ -55,9 +55,10 @@ COPY --from=web /web/dist ./web
 ENV APP_VERSION=${VERSION} PYTHONPATH=/app/src WEB_DIR=/app/web
 # glibc keeps freed memory in per-thread arenas; with numpy worker threads that
 # grew the heap until it crowded out the page cache the memory-mapped PCM
-# relies on (and, at FFT 32768, into an OOM). Two arenas and a fixed mmap
-# threshold return large buffers to the kernel as soon as they are freed.
-ENV MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=1048576 MALLOC_TRIM_THRESHOLD_=4194304
+# relies on. Two arenas, and free memory goes back to the kernel above 64 MB.
+# The chunk buffers (4 MB) stay below the mmap threshold on purpose: mapping and
+# faulting them in anew for every chunk cost 12-15% of the analysis.
+ENV MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=33554432 MALLOC_TRIM_THRESHOLD_=67108864
 
 EXPOSE 4748
 HEALTHCHECK --interval=60s --timeout=10s --start-period=15s --retries=3 \

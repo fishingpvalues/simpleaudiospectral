@@ -2,8 +2,10 @@
 
 import numpy as np
 
+from . import core
 
-class BlockExtremes:
+
+class BlockExtremes(core.Consumer):
     """Min and max of every block of B samples: the waveform index. An exact
     column min/max is the min/max of the whole blocks inside the column plus
     the samples of the partial blocks at its two edges."""
@@ -13,14 +15,23 @@ class BlockExtremes:
         self.mn, self.mx = [], []
         self.tail = np.zeros(0, np.float32)
 
-    def feed(self, seg, _a=0):
-        v = np.concatenate([self.tail, np.asarray(seg, dtype=np.float32)])
+    def tasks(self, seg, offset=0):
+        return [lambda: self.add(np.asarray(seg, dtype=np.float32))]
+
+    def add(self, v):
+        if len(self.tail):  # complete the block left open by the last chunk
+            need = self.B - len(self.tail)
+            self.tail, v = np.concatenate([self.tail, v[:need]]), v[need:]
+            if len(self.tail) < self.B:
+                return
+            self.mn.append(self.tail.min(keepdims=True))
+            self.mx.append(self.tail.max(keepdims=True))
         m = len(v) // self.B
         if m:
             blk = v[: m * self.B].reshape(m, self.B)
             self.mn.append(blk.min(axis=1))
             self.mx.append(blk.max(axis=1))
-        self.tail = v[m * self.B :]
+        self.tail = v[m * self.B :].copy()
 
     def finish(self):
         if len(self.tail):

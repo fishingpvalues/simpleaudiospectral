@@ -8,7 +8,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 from . import core
 
 
-def stft_columns(x, sr, t0, t1, cols, fft, win, reduce=None):
+def stft_columns(x, sr, t0, t1, cols, fft, win, reduce=None, progress=None):
     """Mean power spectrum per display column, from EVERY frame.
 
     Frames are centred every fft/2 samples; column j averages the power of
@@ -18,7 +18,8 @@ def stft_columns(x, sr, t0, t1, cols, fft, win, reduce=None):
     Columns are processed in groups; `reduce(power[g, fft/2+1])` maps each
     group's exact column spectra to what the caller keeps (the viewer pools
     bins to display rows), so the full-resolution matrix never exists at once.
-    Frames are cut from one contiguous read per work unit.
+    Frames are cut from one contiguous read per work unit. progress(f) follows
+    the work units done; an exception from it cancels the rest.
     """
     n = len(x)
     nb = fft // 2 + 1
@@ -26,7 +27,7 @@ def stft_columns(x, sr, t0, t1, cols, fft, win, reduce=None):
     a, b = t0 * sr, t1 * sr
     slot = (b - a) / cols
     reduce = reduce or (lambda p: p)
-    per = max(1, (4 * 1024 * 1024) // (fft * 8))
+    per = max(1, core.BATCH // fft)
     group = max(1, core.STFT_GROUP_BYTES // (nb * 8))
 
     def spec(starts):
@@ -43,11 +44,13 @@ def stft_columns(x, sr, t0, t1, cols, fft, win, reduce=None):
         parts = []
         for g0 in range(0, cols, group):
             g1 = min(cols, g0 + group)
-            blocks = list(
-                core.POOL.map(
-                    lambda c0, g1=g1: spec(centers[c0 : min(g1, c0 + per)] - fft // 2), range(g0, g1, per)
-                )
-            )
+            blocks = []
+            for p in core.POOL.map(
+                lambda c0, g1=g1: spec(centers[c0 : min(g1, c0 + per)] - fft // 2), range(g0, g1, per)
+            ):
+                blocks.append(p)
+                if progress:
+                    progress(min(cols, g0 + len(blocks) * per) / cols)
             parts.append(reduce(np.concatenate(blocks)))
         return np.concatenate(parts)
 
@@ -58,6 +61,7 @@ def stft_columns(x, sr, t0, t1, cols, fft, win, reduce=None):
     counts = np.bincount(col, minlength=cols)
     first = np.searchsorted(col, np.arange(cols + 1))
     parts = []
+    done = 0
     for g0 in range(0, cols, group):
         g1 = min(cols, g0 + group)
         acc = np.zeros((g1 - g0, nb))
@@ -72,6 +76,9 @@ def stft_columns(x, sr, t0, t1, cols, fft, win, reduce=None):
 
         for cids, sums in core.POOL.map(work, range(f_lo, f_hi, per)):
             acc[cids] += sums
+            done += 1
+            if progress:
+                progress(min(1.0, done * per / max(1, len(centers))))
         c = counts[g0:g1]
         nz = c > 0
         acc[nz] /= c[nz][:, None]
