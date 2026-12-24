@@ -5,6 +5,7 @@ file is analysed once.
 
 import collections
 import contextlib
+import ctypes
 import json
 import os
 import sys
@@ -166,6 +167,14 @@ def _measure(path: str, key: tuple, priority: int) -> dict:
             return measure(path, mm, sr, tracker.update)
     finally:
         SLOTS.release()
+        _release_heap()
+
+
+def _release_heap() -> None:
+    """Hand the freed buffers of an analysis back to the system. glibc keeps
+    them for reuse otherwise, a few hundred MB for as long as the app idles."""
+    with contextlib.suppress(OSError, AttributeError):  # not glibc: nothing to do
+        ctypes.CDLL(None).malloc_trim(0)
 
 
 def _load(fn: str, npz: str) -> dict | None:
